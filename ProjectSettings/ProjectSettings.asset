@@ -1,0 +1,50 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!129 &1
+PlayerSettings:
+  serializedVersion: 26
+  productGUID: 8a1b2c3d4e5f60718293a4b5c6d7e8f9
+  AndroidProfiler: 0
+  AndroidFilterTouchesWhenSimultaneous: 1
+  AndroidEnableSustainedPerformanceMode: 0
+  defaultScreenOrientation: 3
+  targetDevice: 2
+  useOnDemandResources: 0
+  accelerometerFrequency: 60
+  companyName: BusGameStudio
+  productName: CityBusOpenWorld
+  defaultCursor: {fileID: 0}
+  cursorHotspot: {x: 0, y: 0}
+  m_SplashScreenBackgroundColor: {r: 0.08, g: 0.1, b: 0.14, a: 1}
+  m_ShowUnitySplashScreen: 1
+  m_ShowUnitySplashLogo: 1
+  applicationIdentifier:
+    Android: com.busgamestudio.citybusopenworld
+  AndroidBundleVersionCode: 1
+  AndroidMinSdkVersion: 24
+  AndroidTargetSdkVersion: 34
+  AndroidPreferredInstallLocation: 1
+  AndroidTargetArchitectures: 2
+  AndroidTargetTextureCompression: 0
+  AndroidBuildApkPerCpuArchitecture: 0
+  AndroidUseAPKExpansionFiles: 0
+  AndroidKeepLoadedShadersAlive: 1
+  scriptingBackend:
+    Android: 1
+  allowedAutorotateToPortrait: 0
+  allowedAutorotateToPortraitUpsideDown: 0
+  allowedAutorotateToLandscapeRight: 1
+  allowedAutorotateToLandscapeLeft: 1
+  defaultInterfaceOrientation: 3
+  AndroidSplashScreenScale: 0
+  androidShowActivityIndicatorOnLoading: -1
+  useCustomKeystore: 0
+  AndroidKeystoreName: 
+  AndroidKeyaliasName: 
+  insecureHttpOption: 1
+  bundleVersion: 0.1.0
+  mobileMTRendering:
+    Android: 1
+  gpuSkinning: 1
+  graphicsJobs: 1
+  colorSpace: 1

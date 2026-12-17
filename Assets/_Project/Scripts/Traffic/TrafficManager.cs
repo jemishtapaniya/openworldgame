@@ -1,0 +1,339 @@
+using System.Collections.Generic;
+using BusGame.Core;
+using BusGame.Map;
+using BusGame.Utils;
+using UnityEngine;
+
+namespace BusGame.Traffic
+{
+    /// <summary>
+    /// Manages pooled AI Cars, Trucks, and Bikes on the streamed OSM RoadGraph near the player's bus,
+    /// spawns TrafficSignalControllers at signalized intersections, and despawns distant vehicles.
+    /// </summary>
+    public class TrafficManager : MonoBehaviour
+    {
+        [Header("Traffic Density & Radii")]
+        [SerializeField] private int maxActiveVehicles = 22;
+        [SerializeField] private float minSpawnRadius = 55f;
+        [SerializeField] private float maxSpawnRadius = 240f;
+        [SerializeField] private float despawnRadius = 310f;
+
+        private MapChunkManager _mapManager;
+        private WorldOriginShifter _originShifter;
+        private Transform _playerBus;
+        private RoadGraph _roadGraph;
+
+        private readonly List<TrafficVehicleAI> _activeVehicles = new List<TrafficVehicleAI>();
+        private readonly Queue<TrafficVehicleAI> _pool = new Queue<TrafficVehicleAI>();
+        private readonly Dictionary<TileCoord, List<TrafficSignalController>> _tileSignals = new Dictionary<TileCoord, List<TrafficSignalController>>();
+
+        private float _spawnCheckTimer;
+        private Shader _litShader;
+
+        public RoadGraph Graph => _roadGraph;
+
+        public void Initialize(MapChunkManager mapManager, Transform playerBus, WorldOriginShifter shifter)
+        {
+            if (_mapManager != null)
+            {
+                _mapManager.OnTileLoaded -= HandleTileLoaded;
+                _mapManager.OnTileUnloaded -= HandleTileUnloaded;
+            }
+            if (_originShifter != null)
+            {
+                _originShifter.OnOriginShifted -= HandleOriginShifted;
+            }
+
+            _mapManager = mapManager;
+            _playerBus = playerBus;
+            _originShifter = shifter;
+            _roadGraph = new RoadGraph(_mapManager.Elevation, _mapManager.TileSizeMeters);
+            _litShader = Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Standard");
+
+            _mapManager.OnTileLoaded += HandleTileLoaded;
+            _mapManager.OnTileUnloaded += HandleTileUnloaded;
+            if (_originShifter != null) _originShifter.OnOriginShifted += HandleOriginShifted;
+
+            ApplyQualityPreset(GameSettings.Current.qualityPreset);
+        }
+
+        public void ApplyQualityPreset(QualityPreset preset)
+        {
+            maxActiveVehicles = preset == QualityPreset.Low ? 10 : (preset == QualityPreset.Medium ? 22 : 36);
+        }
+
+        public void ClearAllTraffic()
+        {
+            for (int i = _activeVehicles.Count - 1; i >= 0; i--)
+            {
+                ReturnToPool(_activeVehicles[i]);
+            }
+            _activeVehicles.Clear();
+
+            foreach (var kvp in _tileSignals)
+            {
+                for (int i = 0; i < kvp.Value.Count; i++)
+                {
+                    if (kvp.Value[i] != null) Destroy(kvp.Value[i].gameObject);
+                }
+            }
+            _tileSignals.Clear();
+            _roadGraph?.Clear();
+        }
+
+        private void OnDestroy()
+        {
+            if (_mapManager != null)
+            {
+                _mapManager.OnTileLoaded -= HandleTileLoaded;
+                _mapManager.OnTileUnloaded -= HandleTileUnloaded;
+            }
+            if (_originShifter != null)
+            {
+                _originShifter.OnOriginShifted -= HandleOriginShifted;
+            }
+        }
+
+        private void HandleOriginShifted(Vector3 delta)
+        {
+            _roadGraph?.ShiftAllNodes(delta);
+            for (int i = 0; i < _activeVehicles.Count; i++)
+            {
+                if (_activeVehicles[i] != null) _activeVehicles[i].transform.position += delta;
+            }
+            foreach (var kvp in _tileSignals)
+            {
+                for (int i = 0; i < kvp.Value.Count; i++)
+                {
+                    if (kvp.Value[i] != null) kvp.Value[i].transform.position += delta;
+                }
+            }
+        }
+
+        private void HandleTileLoaded(LoadedMapTile tile)
+        {
+            Vector3 shiftOffset = _originShifter != null ? -_originShifter.AccumulatedOffset : Vector3.zero;
+            _roadGraph.AddTile(tile.Data, shiftOffset);
+
+            var spawnedSignals = new List<TrafficSignalController>();
+
+            // Spawn traffic signals on OSM signal nodes
+            foreach (var sig in tile.Data.TrafficSignals)
+            {
+                float y = _mapManager.Elevation.SampleHeight(sig.WorldPos.x, sig.WorldPos.z, _mapManager.TileSizeMeters);
+                Vector3 pos = new Vector3(sig.WorldPos.x, y, sig.WorldPos.z) + shiftOffset;
+                TrafficSignalController ctrl = TrafficSignalController.SpawnAt(transform, pos, Random.Range(0f, 14f));
+                spawnedSignals.Add(ctrl);
+
+                if (_roadGraph.Nodes.TryGetValue(sig.NodeId, out RoadGraphNode node))
+                {
+                    node.Signal = ctrl;
+                }
+            }
+
+            // Also attach signals to a few high-degree junctions if tile had no explicit signal tags
+            if (spawnedSignals.Count == 0)
+            {
+                int added = 0;
+                foreach (var kvp in _roadGraph.Nodes)
+                {
+                    RoadGraphNode n = kvp.Value;
+                    if (n.OwnerTile.Equals(tile.Coord) && n.Degree >= 4 && n.Signal == null)
+                    {
+                        Vector3 pos = n.Position + shiftOffset;
+                        TrafficSignalController ctrl = TrafficSignalController.SpawnAt(transform, pos, added * 6f);
+                        n.Signal = ctrl;
+                        spawnedSignals.Add(ctrl);
+                        added++;
+                        if (added >= 2) break;
+                    }
+                }
+            }
+
+            _tileSignals[tile.Coord] = spawnedSignals;
+        }
+
+        private void HandleTileUnloaded(TileCoord coord)
+        {
+            _roadGraph.RemoveTile(coord);
+            if (_tileSignals.TryGetValue(coord, out var list))
+            {
+                for (int i = 0; i < list.Count; i++)
+                {
+                    if (list[i] != null) Destroy(list[i].gameObject);
+                }
+                _tileSignals.Remove(coord);
+            }
+        }
+
+        private void Update()
+        {
+            if (_playerBus == null || _roadGraph == null) return;
+
+            // Recycle deactivated or out-of-range vehicles
+            float despawnSq = despawnRadius * despawnRadius;
+            Vector3 busPos = _playerBus.position;
+
+            for (int i = _activeVehicles.Count - 1; i >= 0; i--)
+            {
+                TrafficVehicleAI ai = _activeVehicles[i];
+                if (ai == null || !ai.gameObject.activeInHierarchy)
+                {
+                    _activeVehicles.RemoveAt(i);
+                    if (ai != null) _pool.Enqueue(ai);
+                    continue;
+                }
+
+                float dSq = (ai.transform.position - busPos).sqrMagnitude;
+                if (dSq > despawnSq)
+                {
+                    ReturnToPool(ai);
+                    _activeVehicles.RemoveAt(i);
+                }
+            }
+
+            _spawnCheckTimer += Time.deltaTime;
+            if (_spawnCheckTimer >= 0.45f)
+            {
+                _spawnCheckTimer = 0f;
+                TrySpawnNearPlayer();
+            }
+        }
+
+        private void TrySpawnNearPlayer()
+        {
+            if (_activeVehicles.Count >= maxActiveVehicles || _roadGraph.Edges.Count == 0) return;
+
+            Vector3 busPos = _playerBus.position;
+            float minSq = minSpawnRadius * minSpawnRadius;
+            float maxSq = maxSpawnRadius * maxSpawnRadius;
+
+            for (int attempt = 0; attempt < 12 && _activeVehicles.Count < maxActiveVehicles; attempt++)
+            {
+                RoadGraphEdge edge = _roadGraph.Edges[Random.Range(0, _roadGraph.Edges.Count)];
+                if (edge.Length < 10f) continue;
+
+                Vector3 mid = (edge.From.Position + edge.To.Position) * 0.5f;
+                float dSq = (mid - busPos).sqrMagnitude;
+                if (dSq < minSq || dSq > maxSq) continue;
+
+                if (IsSpaceOccupied(mid, 11f)) continue;
+
+                TrafficVehicleType type = RollVehicleType();
+                TrafficVehicleAI ai = RentOrCreateVehicle(type);
+                ai.SpawnOnEdge(edge, Random.Range(1f, edge.Length * 0.6f), _playerBus, _activeVehicles);
+                _activeVehicles.Add(ai);
+            }
+        }
+
+        private bool IsSpaceOccupied(Vector3 pos, float radius)
+        {
+            float rSq = radius * radius;
+            for (int i = 0; i < _activeVehicles.Count; i++)
+            {
+                if ((_activeVehicles[i].transform.position - pos).sqrMagnitude < rSq) return true;
+            }
+            return false;
+        }
+
+        private static TrafficVehicleType RollVehicleType()
+        {
+            float r = Random.value;
+            if (r < 0.68f) return TrafficVehicleType.Car;
+            if (r < 0.86f) return TrafficVehicleType.Truck;
+            return TrafficVehicleType.Bike;
+        }
+
+        private TrafficVehicleAI RentOrCreateVehicle(TrafficVehicleType type)
+        {
+            TrafficVehicleAI ai;
+            if (_pool.Count > 0)
+            {
+                ai = _pool.Dequeue();
+                ai.gameObject.SetActive(true);
+            }
+            else
+            {
+                ai = CreateVehicleObject(type);
+            }
+            ai.ConfigureType(type);
+            RebuildVehicleSilhouette(ai, type);
+            return ai;
+        }
+
+        private void ReturnToPool(TrafficVehicleAI ai)
+        {
+            if (ai == null) return;
+            ai.gameObject.SetActive(false);
+            _pool.Enqueue(ai);
+        }
+
+        private TrafficVehicleAI CreateVehicleObject(TrafficVehicleType type)
+        {
+            GameObject go = new GameObject($"Traffic_{type}");
+            go.transform.SetParent(transform, false);
+            BoxCollider col = go.AddComponent<BoxCollider>();
+            col.center = new Vector3(0f, 0.8f, 0f);
+            col.size = new Vector3(1.8f, 1.4f, 4.2f);
+            return go.AddComponent<TrafficVehicleAI>();
+        }
+
+        private void RebuildVehicleSilhouette(TrafficVehicleAI ai, TrafficVehicleType type)
+        {
+            for (int i = ai.transform.childCount - 1; i >= 0; i--)
+                Destroy(ai.transform.GetChild(i).gameObject);
+
+            Color[] carPalette =
+            {
+                new Color(0.75f, 0.18f, 0.18f),
+                new Color(0.84f, 0.85f, 0.87f),
+                new Color(0.18f, 0.25f, 0.38f),
+                new Color(0.22f, 0.23f, 0.25f),
+                new Color(0.16f, 0.45f, 0.34f)
+            };
+
+            Color bodyColor = type == TrafficVehicleType.Truck
+                ? new Color(0.86f, 0.84f, 0.78f)
+                : carPalette[Random.Range(0, carPalette.Length)];
+
+            Material bodyMat = new Material(_litShader) { enableInstancing = true };
+            bodyMat.color = bodyColor;
+            bodyMat.SetFloat("_Smoothness", 0.65f);
+
+            Material darkMat = new Material(_litShader) { enableInstancing = true };
+            darkMat.color = new Color(0.12f, 0.13f, 0.15f);
+
+            BoxCollider col = ai.GetComponent<BoxCollider>();
+
+            if (type == TrafficVehicleType.Bike)
+            {
+                AddChildBox(ai.transform, "Frame", new Vector3(0f, 0.62f, 0f), new Vector3(0.45f, 0.55f, 1.9f), bodyMat);
+                AddChildBox(ai.transform, "Rider", new Vector3(0f, 1.15f, -0.1f), new Vector3(0.42f, 0.65f, 0.45f), darkMat);
+                if (col != null) { col.center = new Vector3(0f, 0.7f, 0f); col.size = new Vector3(0.6f, 1.3f, 2.0f); }
+            }
+            else if (type == TrafficVehicleType.Truck)
+            {
+                AddChildBox(ai.transform, "Cab", new Vector3(0f, 1.35f, 2.35f), new Vector3(2.25f, 1.9f, 2.0f), bodyMat);
+                AddChildBox(ai.transform, "CargoBox", new Vector3(0f, 1.65f, -1.1f), new Vector3(2.35f, 2.4f, 4.8f), bodyMat);
+                if (col != null) { col.center = new Vector3(0f, 1.5f, 0f); col.size = new Vector3(2.35f, 2.6f, 7.0f); }
+            }
+            else
+            {
+                AddChildBox(ai.transform, "LowerBody", new Vector3(0f, 0.58f, 0f), new Vector3(1.82f, 0.68f, 4.2f), bodyMat);
+                AddChildBox(ai.transform, "Cabin", new Vector3(0f, 1.14f, -0.15f), new Vector3(1.56f, 0.54f, 2.15f), darkMat);
+                if (col != null) { col.center = new Vector3(0f, 0.75f, 0f); col.size = new Vector3(1.82f, 1.4f, 4.2f); }
+            }
+        }
+
+        private static void AddChildBox(Transform parent, string name, Vector3 pos, Vector3 scale, Material mat)
+        {
+            GameObject go = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            go.name = name;
+            go.transform.SetParent(parent, false);
+            go.transform.localPosition = pos;
+            go.transform.localScale = scale;
+            Destroy(go.GetComponent<Collider>());
+            go.GetComponent<Renderer>().sharedMaterial = mat;
+        }
+    }
+}

@@ -1,0 +1,356 @@
+using System.Collections.Generic;
+using UnityEngine;
+
+namespace BusGame.Vehicle
+{
+    public struct BuiltBusRig
+    {
+        public GameObject Root;
+        public BusController Controller;
+        public BusInputProvider Input;
+        public BusLightsAndDoors LightsAndDoors;
+        public BusAudioController Audio;
+        public Transform CabinCameraAnchor;
+        public Transform DriverSeatAnchor;
+        public Transform SteeringWheelTransform;
+    }
+
+    /// <summary>
+    /// Procedurally constructs a detailed 11.5m city bus with exterior bodywork,
+    /// transparent URP glass windows, passenger interior (seats, handrails, dashboard, steering wheel),
+    /// animated folding doors, working lights, WheelColliders, AntiRollBars, and LODGroup.
+    /// </summary>
+    public static class BusVisualBuilder
+    {
+        private static Shader UrpLit => Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Standard");
+
+        public static BuiltBusRig CreateCityBus(Vector3 spawnPos, Quaternion spawnRot)
+        {
+            GameObject root = new GameObject("CityBus");
+            root.transform.SetPositionAndRotation(spawnPos, spawnRot);
+
+            Rigidbody rb = root.AddComponent<Rigidbody>();
+            rb.mass = 12000f;
+
+            // Materials
+            Material bodyPaintMat = MakeMat(new Color(0.11f, 0.36f, 0.68f), 0.72f, 0.15f);   // Transit Blue
+            Material stripeMat = MakeMat(new Color(0.95f, 0.72f, 0.10f), 0.55f, 0.1f);      // Gold transit stripe
+            Material roofWhiteMat = MakeMat(new Color(0.92f, 0.93f, 0.95f), 0.45f, 0f);
+            Material darkTrimMat = MakeMat(new Color(0.14f, 0.15f, 0.17f), 0.35f, 0.2f);
+            Material interiorFloorMat = MakeMat(new Color(0.22f, 0.23f, 0.25f), 0.2f, 0f);
+            Material seatMat = MakeMat(new Color(0.16f, 0.28f, 0.46f), 0.3f, 0f);
+            Material metalPoleMat = MakeMat(new Color(0.85f, 0.78f, 0.18f), 0.8f, 0.85f);
+            Material tireMat = MakeMat(new Color(0.08f, 0.08f, 0.09f), 0.2f, 0f);
+            Material rimMat = MakeMat(new Color(0.75f, 0.77f, 0.80f), 0.85f, 0.9f);
+            Material glassMat = MakeGlassMat();
+
+            var allRenderers = new List<Renderer>();
+
+            // Visual Body Root
+            GameObject visual = new GameObject("BusVisual");
+            visual.transform.SetParent(root.transform, false);
+
+            // Chassis floor & lower skirt (11.5m long x 2.55m wide)
+            AddPart(visual.transform, "FloorDeck", PrimitiveType.Cube, new Vector3(0f, 0.68f, 0f), new Vector3(2.48f, 0.18f, 11.4f), interiorFloorMat, true, allRenderers);
+            AddPart(visual.transform, "LowerBodyLeft", PrimitiveType.Cube, new Vector3(-1.22f, 1.05f, 0f), new Vector3(0.08f, 0.85f, 11.4f), bodyPaintMat, true, allRenderers);
+            AddPart(visual.transform, "LowerBodyRight", PrimitiveType.Cube, new Vector3(1.22f, 1.05f, 0.2f), new Vector3(0.08f, 0.85f, 10.6f), bodyPaintMat, false, allRenderers);
+            AddPart(visual.transform, "GoldStripeLeft", PrimitiveType.Cube, new Vector3(-1.27f, 1.25f, 0f), new Vector3(0.02f, 0.14f, 11.35f), stripeMat, false, allRenderers);
+            AddPart(visual.transform, "GoldStripeRight", PrimitiveType.Cube, new Vector3(1.27f, 1.25f, 0.2f), new Vector3(0.02f, 0.14f, 10.55f), stripeMat, false, allRenderers);
+
+            // Front & Rear bumpers + masks
+            AddPart(visual.transform, "FrontBumper", PrimitiveType.Cube, new Vector3(0f, 0.62f, 5.72f), new Vector3(2.50f, 0.32f, 0.20f), darkTrimMat, true, allRenderers);
+            AddPart(visual.transform, "FrontLowerMask", PrimitiveType.Cube, new Vector3(0f, 1.08f, 5.68f), new Vector3(2.48f, 0.66f, 0.12f), bodyPaintMat, true, allRenderers);
+            AddPart(visual.transform, "FrontHeader", PrimitiveType.Cube, new Vector3(0f, 2.86f, 5.66f), new Vector3(2.48f, 0.44f, 0.16f), bodyPaintMat, false, allRenderers);
+            AddPart(visual.transform, "DestinationBoard", PrimitiveType.Cube, new Vector3(0f, 2.88f, 5.75f), new Vector3(1.45f, 0.24f, 0.04f), MakeEmissiveMat(new Color(0.1f, 0.1f, 0.1f), new Color(1f, 0.65f, 0.1f) * 1.6f), false, allRenderers);
+
+            AddPart(visual.transform, "RearBumper", PrimitiveType.Cube, new Vector3(0f, 0.62f, -5.72f), new Vector3(2.50f, 0.32f, 0.20f), darkTrimMat, true, allRenderers);
+            AddPart(visual.transform, "RearPanel", PrimitiveType.Cube, new Vector3(0f, 1.85f, -5.68f), new Vector3(2.48f, 2.15f, 0.12f), bodyPaintMat, true, allRenderers);
+
+            // Roof + AC unit
+            AddPart(visual.transform, "Roof", PrimitiveType.Cube, new Vector3(0f, 3.08f, 0f), new Vector3(2.50f, 0.14f, 11.45f), roofWhiteMat, true, allRenderers);
+            AddPart(visual.transform, "RoofACUnit", PrimitiveType.Cube, new Vector3(0f, 3.26f, -0.4f), new Vector3(1.65f, 0.26f, 2.8f), roofWhiteMat, false, allRenderers);
+
+            // Window Pillars (Left & Right)
+            float[] pillarZ = { -5.55f, -3.5f, -1.3f, 0.9f, 3.1f, 5.55f };
+            for (int i = 0; i < pillarZ.Length; i++)
+            {
+                AddPart(visual.transform, $"PillarL_{i}", PrimitiveType.Cube, new Vector3(-1.22f, 2.25f, pillarZ[i]), new Vector3(0.10f, 1.60f, 0.16f), darkTrimMat, false, allRenderers);
+                if (i != 4) // Leave front door bay clear on right side
+                    AddPart(visual.transform, $"PillarR_{i}", PrimitiveType.Cube, new Vector3(1.22f, 2.25f, pillarZ[i]), new Vector3(0.10f, 1.60f, 0.16f), darkTrimMat, false, allRenderers);
+            }
+
+            // Glass windows (Windshield + Left + Right + Rear)
+            AddPart(visual.transform, "WindshieldGlass", PrimitiveType.Cube, new Vector3(0f, 2.08f, 5.66f), new Vector3(2.34f, 1.25f, 0.04f), glassMat, false, allRenderers);
+            AddPart(visual.transform, "LeftGlass", PrimitiveType.Cube, new Vector3(-1.22f, 2.22f, 0f), new Vector3(0.03f, 1.38f, 10.9f), glassMat, false, allRenderers);
+            AddPart(visual.transform, "RightGlassRear", PrimitiveType.Cube, new Vector3(1.22f, 2.22f, -1.0f), new Vector3(0.03f, 1.38f, 8.8f), glassMat, false, allRenderers);
+
+            // Side Mirrors
+            AddPart(visual.transform, "MirrorArmL", PrimitiveType.Cube, new Vector3(-1.38f, 2.25f, 5.52f), new Vector3(0.32f, 0.06f, 0.06f), darkTrimMat, false, allRenderers);
+            AddPart(visual.transform, "MirrorHeadL", PrimitiveType.Cube, new Vector3(-1.52f, 2.12f, 5.52f), new Vector3(0.10f, 0.34f, 0.18f), darkTrimMat, false, allRenderers);
+            AddPart(visual.transform, "MirrorArmR", PrimitiveType.Cube, new Vector3(1.38f, 2.25f, 5.52f), new Vector3(0.32f, 0.06f, 0.06f), darkTrimMat, false, allRenderers);
+            AddPart(visual.transform, "MirrorHeadR", PrimitiveType.Cube, new Vector3(1.52f, 2.12f, 5.52f), new Vector3(0.10f, 0.34f, 0.18f), darkTrimMat, false, allRenderers);
+
+            // Interior: Dashboard, Steering Wheel, Driver Seat, Passenger Seats, Grab Poles
+            AddPart(visual.transform, "Dashboard", PrimitiveType.Cube, new Vector3(-0.62f, 1.35f, 5.15f), new Vector3(1.05f, 0.55f, 0.55f), darkTrimMat, false, allRenderers);
+            AddPart(visual.transform, "DriverSeatBase", PrimitiveType.Cube, new Vector3(-0.66f, 1.05f, 4.35f), new Vector3(0.55f, 0.45f, 0.55f), seatMat, false, allRenderers);
+            AddPart(visual.transform, "DriverSeatBack", PrimitiveType.Cube, new Vector3(-0.66f, 1.55f, 4.10f), new Vector3(0.52f, 0.72f, 0.14f), seatMat, false, allRenderers);
+
+            GameObject steerPivot = new GameObject("SteeringWheelPivot");
+            steerPivot.transform.SetParent(visual.transform, false);
+            steerPivot.transform.localPosition = new Vector3(-0.66f, 1.58f, 4.86f);
+            steerPivot.transform.localRotation = Quaternion.Euler(26f, 0f, 0f);
+            AddPart(steerPivot.transform, "SteerCol", PrimitiveType.Cylinder, new Vector3(0f, 0f, 0.12f), new Vector3(0.08f, 0.18f, 0.08f), darkTrimMat, false, allRenderers, Quaternion.Euler(90f, 0f, 0f));
+            AddPart(steerPivot.transform, "SteerRimTop", PrimitiveType.Cube, new Vector3(0f, 0.21f, 0f), new Vector3(0.32f, 0.04f, 0.04f), darkTrimMat, false, allRenderers);
+            AddPart(steerPivot.transform, "SteerRimBottom", PrimitiveType.Cube, new Vector3(0f, -0.21f, 0f), new Vector3(0.32f, 0.04f, 0.04f), darkTrimMat, false, allRenderers);
+            AddPart(steerPivot.transform, "SteerRimLeft", PrimitiveType.Cube, new Vector3(-0.21f, 0f, 0f), new Vector3(0.04f, 0.36f, 0.04f), darkTrimMat, false, allRenderers);
+            AddPart(steerPivot.transform, "SteerRimRight", PrimitiveType.Cube, new Vector3(0.21f, 0f, 0f), new Vector3(0.04f, 0.36f, 0.04f), darkTrimMat, false, allRenderers);
+            AddPart(steerPivot.transform, "SteerCrossbar", PrimitiveType.Cube, new Vector3(0f, 0f, 0f), new Vector3(0.42f, 0.06f, 0.03f), darkTrimMat, false, allRenderers);
+
+            // Passenger Seats (2+2 layout)
+            for (int row = 0; row < 6; row++)
+            {
+                float z = 2.6f - row * 1.25f;
+                AddPart(visual.transform, $"SeatL_{row}", PrimitiveType.Cube, new Vector3(-0.78f, 1.12f, z), new Vector3(0.75f, 0.55f, 0.52f), seatMat, false, allRenderers);
+                AddPart(visual.transform, $"SeatR_{row}", PrimitiveType.Cube, new Vector3(0.78f, 1.12f, z), new Vector3(0.75f, 0.55f, 0.52f), seatMat, false, allRenderers);
+            }
+            AddPart(visual.transform, "HandrailLeft", PrimitiveType.Cylinder, new Vector3(-0.42f, 2.55f, 0.2f), new Vector3(0.04f, 4.2f, 0.04f), metalPoleMat, false, allRenderers, Quaternion.Euler(90f, 0f, 0f));
+            AddPart(visual.transform, "HandrailRight", PrimitiveType.Cylinder, new Vector3(0.42f, 2.55f, 0.2f), new Vector3(0.04f, 4.2f, 0.04f), metalPoleMat, false, allRenderers, Quaternion.Euler(90f, 0f, 0f));
+
+            // Animated Passenger Doors (Front Right Bay around Z = 4.35)
+            GameObject doorA = new GameObject("FrontDoorLeafA");
+            doorA.transform.SetParent(visual.transform, false);
+            doorA.transform.localPosition = new Vector3(1.22f, 1.72f, 4.02f);
+            AddPart(doorA.transform, "LeafMeshA", PrimitiveType.Cube, Vector3.zero, new Vector3(0.06f, 1.95f, 0.62f), glassMat, false, allRenderers);
+
+            GameObject doorB = new GameObject("FrontDoorLeafB");
+            doorB.transform.SetParent(visual.transform, false);
+            doorB.transform.localPosition = new Vector3(1.22f, 1.72f, 4.68f);
+            AddPart(doorB.transform, "LeafMeshB", PrimitiveType.Cube, Vector3.zero, new Vector3(0.06f, 1.95f, 0.62f), glassMat, false, allRenderers);
+
+            // Lights (Headlights, Brake, Reverse, Indicators, Cabin Dome)
+            Renderer headL = AddPart(visual.transform, "HeadlightL", PrimitiveType.Cube, new Vector3(-0.92f, 0.92f, 5.75f), new Vector3(0.32f, 0.16f, 0.05f), MakeMat(Color.white, 0.9f, 0f), false, allRenderers).GetComponent<Renderer>();
+            Renderer headR = AddPart(visual.transform, "HeadlightR", PrimitiveType.Cube, new Vector3(0.92f, 0.92f, 5.75f), new Vector3(0.32f, 0.16f, 0.05f), MakeMat(Color.white, 0.9f, 0f), false, allRenderers).GetComponent<Renderer>();
+
+            Light spotL = CreateSpotLight(visual.transform, "HeadSpotL", new Vector3(-0.92f, 0.92f, 5.82f));
+            Light spotR = CreateSpotLight(visual.transform, "HeadSpotR", new Vector3(0.92f, 0.92f, 5.82f));
+            Light domeLight = CreatePointLight(visual.transform, "CabinDomeLight", new Vector3(0f, 2.85f, 2.2f));
+
+            Renderer brakeL = AddPart(visual.transform, "BrakeLightL", PrimitiveType.Cube, new Vector3(-0.98f, 1.05f, -5.75f), new Vector3(0.28f, 0.16f, 0.05f), MakeMat(new Color(0.55f, 0.05f, 0.05f), 0.7f, 0f), false, allRenderers).GetComponent<Renderer>();
+            Renderer brakeR = AddPart(visual.transform, "BrakeLightR", PrimitiveType.Cube, new Vector3(0.98f, 1.05f, -5.75f), new Vector3(0.28f, 0.16f, 0.05f), MakeMat(new Color(0.55f, 0.05f, 0.05f), 0.7f, 0f), false, allRenderers).GetComponent<Renderer>();
+            Renderer revL = AddPart(visual.transform, "ReverseLightL", PrimitiveType.Cube, new Vector3(-0.68f, 1.05f, -5.75f), new Vector3(0.18f, 0.14f, 0.05f), MakeMat(new Color(0.8f, 0.8f, 0.75f), 0.7f, 0f), false, allRenderers).GetComponent<Renderer>();
+            Renderer revR = AddPart(visual.transform, "ReverseLightR", PrimitiveType.Cube, new Vector3(0.68f, 1.05f, -5.75f), new Vector3(0.18f, 0.14f, 0.05f), MakeMat(new Color(0.8f, 0.8f, 0.75f), 0.7f, 0f), false, allRenderers).GetComponent<Renderer>();
+
+            Renderer indFL = AddPart(visual.transform, "IndFL", PrimitiveType.Cube, new Vector3(-1.16f, 0.92f, 5.75f), new Vector3(0.14f, 0.14f, 0.05f), MakeMat(new Color(0.75f, 0.42f, 0.05f), 0.6f, 0f), false, allRenderers).GetComponent<Renderer>();
+            Renderer indRL = AddPart(visual.transform, "IndRL", PrimitiveType.Cube, new Vector3(-1.16f, 1.25f, -5.75f), new Vector3(0.14f, 0.14f, 0.05f), MakeMat(new Color(0.75f, 0.42f, 0.05f), 0.6f, 0f), false, allRenderers).GetComponent<Renderer>();
+            Renderer indFR = AddPart(visual.transform, "IndFR", PrimitiveType.Cube, new Vector3(1.16f, 0.92f, 5.75f), new Vector3(0.14f, 0.14f, 0.05f), MakeMat(new Color(0.75f, 0.42f, 0.05f), 0.6f, 0f), false, allRenderers).GetComponent<Renderer>();
+            Renderer indRR = AddPart(visual.transform, "IndRR", PrimitiveType.Cube, new Vector3(1.16f, 1.25f, -5.75f), new Vector3(0.14f, 0.14f, 0.05f), MakeMat(new Color(0.75f, 0.42f, 0.05f), 0.6f, 0f), false, allRenderers).GetComponent<Renderer>();
+
+            // Wheels & WheelColliders (Wheelbase ~ 5.8m: Front Z=+3.2, Rear Z=-2.6)
+            GameObject wheelColRoot = new GameObject("WheelColliders");
+            wheelColRoot.transform.SetParent(root.transform, false);
+
+            WheelCollider wcFL = CreateWheelCollider(wheelColRoot.transform, "WC_FL", new Vector3(-1.05f, 0.52f, 3.2f));
+            WheelCollider wcFR = CreateWheelCollider(wheelColRoot.transform, "WC_FR", new Vector3(1.05f, 0.52f, 3.2f));
+            WheelCollider wcRL = CreateWheelCollider(wheelColRoot.transform, "WC_RL", new Vector3(-1.02f, 0.52f, -2.6f));
+            WheelCollider wcRR = CreateWheelCollider(wheelColRoot.transform, "WC_RR", new Vector3(1.02f, 0.52f, -2.6f));
+
+            Transform visFL = CreateWheelVisual(visual.transform, "WheelVis_FL", new Vector3(-1.05f, 0.52f, 3.2f), dualTire: false, tireMat, rimMat, allRenderers);
+            Transform visFR = CreateWheelVisual(visual.transform, "WheelVis_FR", new Vector3(1.05f, 0.52f, 3.2f), dualTire: false, tireMat, rimMat, allRenderers);
+            Transform visRL = CreateWheelVisual(visual.transform, "WheelVis_RL", new Vector3(-1.02f, 0.52f, -2.6f), dualTire: true, tireMat, rimMat, allRenderers);
+            Transform visRR = CreateWheelVisual(visual.transform, "WheelVis_RR", new Vector3(1.02f, 0.52f, -2.6f), dualTire: true, tireMat, rimMat, allRenderers);
+
+            // Anti-roll bars on front and rear axles
+            AntiRollBar frontArb = wheelColRoot.AddComponent<AntiRollBar>();
+            frontArb.Configure(wcFL, wcFR, 24000f);
+            AntiRollBar rearArb = wheelColRoot.AddComponent<AntiRollBar>();
+            rearArb.Configure(wcRL, wcRR, 32000f);
+
+            // Anchors for Driver & Cabin Camera
+            GameObject driverAnchor = new GameObject("DriverSeatAnchor");
+            driverAnchor.transform.SetParent(visual.transform, false);
+            driverAnchor.transform.localPosition = new Vector3(-0.66f, 1.24f, 4.35f);
+
+            GameObject cabinCamAnchor = new GameObject("CabinCameraAnchor");
+            cabinCamAnchor.transform.SetParent(visual.transform, false);
+            cabinCamAnchor.transform.localPosition = new Vector3(-0.66f, 2.02f, 4.44f);
+
+            // LODGroup
+            LODGroup lodGroup = root.AddComponent<LODGroup>();
+            lodGroup.SetLODs(new[] { new LOD(0.02f, allRenderers.ToArray()) });
+            lodGroup.RecalculateBounds();
+
+            // Components
+            BusInputProvider input = root.AddComponent<BusInputProvider>();
+            BusLightsAndDoors lights = root.AddComponent<BusLightsAndDoors>();
+            lights.BindParts(
+                new[] { spotL, spotR }, domeLight,
+                new[] { headL, headR },
+                new[] { brakeL, brakeR },
+                new[] { revL, revR },
+                new[] { indFL, indRL },
+                new[] { indFR, indRR },
+                doorA.transform, doorB.transform,
+                input);
+
+            BusController controller = root.AddComponent<BusController>();
+            controller.BindParts(
+                wcFL, wcFR, wcRL, wcRR,
+                visFL, visFR, visRL, visRR,
+                steerPivot.transform,
+                input,
+                lights);
+
+            BusAudioController audio = root.AddComponent<BusAudioController>();
+
+            return new BuiltBusRig
+            {
+                Root = root,
+                Controller = controller,
+                Input = input,
+                LightsAndDoors = lights,
+                Audio = audio,
+                CabinCameraAnchor = cabinCamAnchor.transform,
+                DriverSeatAnchor = driverAnchor.transform,
+                SteeringWheelTransform = steerPivot.transform
+            };
+        }
+
+        private static GameObject AddPart(
+            Transform parent, string name, PrimitiveType type,
+            Vector3 localPos, Vector3 localScale, Material mat, bool keepCollider,
+            List<Renderer> renderers, Quaternion? localRot = null)
+        {
+            GameObject go = GameObject.CreatePrimitive(type);
+            go.name = name;
+            go.transform.SetParent(parent, false);
+            go.transform.localPosition = localPos;
+            go.transform.localScale = localScale;
+            if (localRot.HasValue) go.transform.localRotation = localRot.Value;
+
+            if (!keepCollider)
+            {
+                Collider col = go.GetComponent<Collider>();
+                if (col != null) Object.Destroy(col);
+            }
+
+            Renderer r = go.GetComponent<Renderer>();
+            if (r != null)
+            {
+                r.sharedMaterial = mat;
+                renderers.Add(r);
+            }
+            return go;
+        }
+
+        private static WheelCollider CreateWheelCollider(Transform parent, string name, Vector3 localPos)
+        {
+            GameObject go = new GameObject(name);
+            go.transform.SetParent(parent, false);
+            go.transform.localPosition = localPos;
+
+            WheelCollider wc = go.AddComponent<WheelCollider>();
+            wc.mass = 95f;
+            wc.radius = 0.52f;
+            wc.wheelDampingRate = 1.2f;
+            wc.suspensionDistance = 0.24f;
+            wc.forceAppPointDistance = 0.1f;
+
+            JointSpring spring = wc.suspensionSpring;
+            spring.spring = 195000f;
+            spring.damper = 16500f;
+            spring.targetPosition = 0.5f;
+            wc.suspensionSpring = spring;
+
+            WheelFrictionCurve fwd = wc.forwardFriction;
+            fwd.stiffness = 1.35f;
+            wc.forwardFriction = fwd;
+
+            WheelFrictionCurve side = wc.sidewaysFriction;
+            side.stiffness = 1.45f;
+            wc.sidewaysFriction = side;
+
+            return wc;
+        }
+
+        private static Transform CreateWheelVisual(
+            Transform parent, string name, Vector3 localPos, bool dualTire,
+            Material tireMat, Material rimMat, List<Renderer> renderers)
+        {
+            GameObject pivot = new GameObject(name);
+            pivot.transform.SetParent(parent, false);
+            pivot.transform.localPosition = localPos;
+
+            float width = dualTire ? 0.52f : 0.30f;
+            AddPart(pivot.transform, "Tire", PrimitiveType.Cylinder, Vector3.zero, new Vector3(1.04f, width * 0.5f, 1.04f), tireMat, false, renderers, Quaternion.Euler(0f, 0f, 90f));
+            AddPart(pivot.transform, "Rim", PrimitiveType.Cylinder, Vector3.zero, new Vector3(0.58f, width * 0.52f, 0.58f), rimMat, false, renderers, Quaternion.Euler(0f, 0f, 90f));
+
+            return pivot.transform;
+        }
+
+        private static Light CreateSpotLight(Transform parent, string name, Vector3 localPos)
+        {
+            GameObject go = new GameObject(name);
+            go.transform.SetParent(parent, false);
+            go.transform.localPosition = localPos;
+            Light l = go.AddComponent<Light>();
+            l.type = LightType.Spot;
+            l.range = 65f;
+            l.spotAngle = 62f;
+            l.intensity = 6.5f;
+            l.color = new Color(1f, 0.96f, 0.86f);
+            l.enabled = false;
+            return l;
+        }
+
+        private static Light CreatePointLight(Transform parent, string name, Vector3 localPos)
+        {
+            GameObject go = new GameObject(name);
+            go.transform.SetParent(parent, false);
+            go.transform.localPosition = localPos;
+            Light l = go.AddComponent<Light>();
+            l.type = LightType.Point;
+            l.range = 6f;
+            l.intensity = 1.4f;
+            l.color = new Color(1f, 0.92f, 0.78f);
+            l.enabled = false;
+            return l;
+        }
+
+        private static Material MakeMat(Color color, float smoothness, float metallic)
+        {
+            Material m = new Material(UrpLit) { enableInstancing = true };
+            m.SetColor("_BaseColor", color);
+            m.color = color;
+            m.SetFloat("_Smoothness", smoothness);
+            m.SetFloat("_Metallic", metallic);
+            return m;
+        }
+
+        private static Material MakeEmissiveMat(Color baseColor, Color emission)
+        {
+            Material m = MakeMat(baseColor, 0.4f, 0f);
+            m.EnableKeyword("_EMISSION");
+            m.SetColor("_EmissionColor", emission);
+            return m;
+        }
+
+        private static Material MakeGlassMat()
+        {
+            Material m = new Material(UrpLit);
+            Color tint = new Color(0.14f, 0.24f, 0.30f, 0.38f);
+            m.SetColor("_BaseColor", tint);
+            m.color = tint;
+            m.SetFloat("_Smoothness", 0.92f);
+            m.SetFloat("_Metallic", 0.1f);
+            // Configure URP Transparent surface
+            m.SetFloat("_Surface", 1f);
+            m.SetFloat("_Blend", 0f);
+            m.SetFloat("_ZWrite", 0f);
+            m.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.SrcAlpha);
+            m.SetInt("_DstBlend", (int)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+            m.renderQueue = (int)UnityEngine.Rendering.RenderQueue.Transparent;
+            m.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+            return m;
+        }
+    }
+}
