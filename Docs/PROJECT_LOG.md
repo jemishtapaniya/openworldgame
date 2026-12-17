@@ -17,6 +17,7 @@
 | 2026-12-17 | 1.0.2 | CI / GitHub | Fixed action name to `game-ci/unity-request-activation-file@v2` in `get-unity-license.yml` and added Unity OpenJDK `keytool` path resolution in `BuildScript.cs`. | `.github/workflows/get-unity-license.yml`, `Assets/_Project/Editor/BuildScript.cs` | Done | Push fix (`git push`) and re-run `1. Get Unity License Activation File` |
 | 2026-12-17 | 1.0.3 | CI / GitHub | Removed deprecated `get-unity-license.yml` (`unity-request-activation-file` discontinued by GameCI); personal license `.ulf` is generated via Unity Hub (`Unity_lic.ulf`) without installing Unity Editor. | `.github/workflows/get-unity-license.yml`, `Docs/PROJECT_LOG.md` | Done | Generate `Unity_lic.ulf` via Unity Hub, add GitHub secrets, and run `2. Build Android APK` |
 | 2026-12-17 | 1.0.4 | CI / GitHub | Simplified `build-android.yml` to require only `UNITY_LICENSE` for Personal license builds (no `UNITY_EMAIL`/`UNITY_PASSWORD` needed). | `.github/workflows/build-android.yml`, `Docs/PROJECT_LOG.md` | Done | Push (`git push`), add `UNITY_LICENSE` secret, and run `2. Build Android APK` |
+| 2026-12-18 | 1.0.5 | CI / GitHub | Restored `UNITY_EMAIL` and `UNITY_PASSWORD` alongside `UNITY_LICENSE` in `build-android.yml` as required by `game-ci/unity-builder@v4`. | `.github/workflows/build-android.yml`, `Docs/PROJECT_LOG.md` | Done | Set Unity password at `id.unity.com`, add all 3 GitHub secrets, `git push`, and run workflow |
 
 ---
 
