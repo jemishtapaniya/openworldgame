@@ -142,13 +142,20 @@ namespace BusGame.Editor
 
         private static string FindKeytoolExecutable()
         {
+            string exeName = Application.platform == RuntimePlatform.WindowsEditor ? "keytool.exe" : "keytool";
+
+            string unityJdkKeytool = Path.Combine(
+                EditorApplication.applicationContentsPath,
+                "PlaybackEngines", "AndroidPlayer", "OpenJDK", "bin", exeName);
+            if (File.Exists(unityJdkKeytool)) return unityJdkKeytool;
+
             string javaHome = Environment.GetEnvironmentVariable("JAVA_HOME");
             if (!string.IsNullOrEmpty(javaHome))
             {
-                string candidate = Path.Combine(javaHome, "bin", Application.platform == RuntimePlatform.WindowsEditor ? "keytool.exe" : "keytool");
+                string candidate = Path.Combine(javaHome, "bin", exeName);
                 if (File.Exists(candidate)) return candidate;
             }
-            return Application.platform == RuntimePlatform.WindowsEditor ? "keytool.exe" : "keytool";
+            return exeName;
         }
     }
 }
