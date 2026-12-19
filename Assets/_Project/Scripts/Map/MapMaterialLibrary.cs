@@ -1,3 +1,4 @@
+using BusGame.Utils;
 using UnityEngine;
 
 namespace BusGame.Map
@@ -20,9 +21,7 @@ namespace BusGame.Map
 
         private static Shader FindUrpLitShader()
         {
-            Shader s = Shader.Find("Universal Render Pipeline/Lit");
-            if (s == null) s = Shader.Find("Standard");
-            return s;
+            return UnityCompat.FindLitShader();
         }
 
         public MapMaterialLibrary()
@@ -80,14 +79,12 @@ namespace BusGame.Map
 
         private static Material CreateInstancedMaterial(Shader shader, Color color, float smoothness, float metallic)
         {
-            Material mat = new Material(shader)
-            {
-                enableInstancing = true
-            };
-            mat.SetColor("_BaseColor", color);
+            Material mat = UnityCompat.CreateSafeMaterial(shader);
+            mat.enableInstancing = true;
+            if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", color);
             mat.color = color;
-            mat.SetFloat("_Smoothness", smoothness);
-            mat.SetFloat("_Metallic", metallic);
+            if (mat.HasProperty("_Smoothness")) mat.SetFloat("_Smoothness", smoothness);
+            if (mat.HasProperty("_Metallic")) mat.SetFloat("_Metallic", metallic);
             return mat;
         }
 

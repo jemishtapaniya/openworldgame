@@ -40,7 +40,7 @@ namespace BusGame.Traffic
             _trafficManager = traffic;
             _playerBus = playerBus;
             _originShifter = shifter;
-            _litShader = Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Standard");
+            _litShader = UnityCompat.FindLitShader();
             if (_originShifter != null) _originShifter.OnOriginShifted += HandleOriginShifted;
             ApplyQualityPreset(GameSettings.Current.qualityPreset);
         }
@@ -174,9 +174,9 @@ namespace BusGame.Traffic
             root.transform.position = GetSidewalkPos(edge, progress, side);
 
             Color shirtColor = new Color(Random.Range(0.2f, 0.85f), Random.Range(0.2f, 0.85f), Random.Range(0.2f, 0.85f));
-            Material shirtMat = new Material(_litShader) { enableInstancing = true, color = shirtColor };
-            Material pantsMat = new Material(_litShader) { enableInstancing = true, color = new Color(0.16f, 0.18f, 0.22f) };
-            Material skinMat = new Material(_litShader) { enableInstancing = true, color = new Color(0.75f, 0.58f, 0.46f) };
+            Material shirtMat = UnityCompat.CreateSafeLitMaterial(shirtColor, 0.2f, 0f, instancing: true);
+            Material pantsMat = UnityCompat.CreateSafeLitMaterial(new Color(0.16f, 0.18f, 0.22f), 0.2f, 0f, instancing: true);
+            Material skinMat = UnityCompat.CreateSafeLitMaterial(new Color(0.75f, 0.58f, 0.46f), 0.25f, 0f, instancing: true);
 
             var renderers = new List<Renderer>();
             renderers.Add(MakePart(root.transform, "Torso", PrimitiveType.Cube, new Vector3(0f, 1.1f, 0f), new Vector3(0.36f, 0.52f, 0.20f), shirtMat));

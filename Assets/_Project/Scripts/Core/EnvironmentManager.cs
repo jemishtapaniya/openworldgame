@@ -1,4 +1,5 @@
 using BusGame.Map;
+using BusGame.Utils;
 using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.Rendering.Universal;
@@ -155,10 +156,10 @@ namespace BusGame.Core
             shape.scale = new Vector3(45f, 1f, 45f);
 
             var renderer = _rainParticles.GetComponent<ParticleSystemRenderer>();
-            Shader particleShader = Shader.Find("Universal Render Pipeline/Particles/Unlit") ?? Shader.Find("Particles/Standard Unlit");
+            Shader particleShader = UnityCompat.FindParticleShader();
             if (particleShader != null)
             {
-                Material rainMat = new Material(particleShader);
+                Material rainMat = UnityCompat.CreateSafeMaterial(particleShader);
                 rainMat.color = new Color(0.8f, 0.88f, 0.96f, 0.4f);
                 renderer.sharedMaterial = rainMat;
             }

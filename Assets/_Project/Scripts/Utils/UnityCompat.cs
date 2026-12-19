@@ -1,4 +1,5 @@
 using UnityEngine;
+using UnityEngine.Rendering;
 
 namespace BusGame.Utils
 {
@@ -52,6 +53,81 @@ namespace BusGame.Utils
             rb.drag = linearDrag;
             rb.angularDrag = angularDrag;
 #endif
+        }
+
+        /// <summary>
+        /// Safely resolves a URP/Standard Lit shader on Android IL2CPP builds without returning null
+        /// even when shader stripping is active.
+        /// </summary>
+        public static Shader FindLitShader()
+        {
+            if (GraphicsSettings.currentRenderPipeline != null &&
+                GraphicsSettings.currentRenderPipeline.defaultMaterial != null &&
+                GraphicsSettings.currentRenderPipeline.defaultMaterial.shader != null)
+            {
+                return GraphicsSettings.currentRenderPipeline.defaultMaterial.shader;
+            }
+
+            string[] candidates =
+            {
+                "Universal Render Pipeline/Lit",
+                "Universal Render Pipeline/Simple Lit",
+                "Standard",
+                "Sprites/Default",
+                "UI/Default"
+            };
+
+            for (int i = 0; i < candidates.Length; i++)
+            {
+                Shader s = Shader.Find(candidates[i]);
+                if (s != null) return s;
+            }
+
+            return null;
+        }
+
+        public static Shader FindParticleShader()
+        {
+            string[] candidates =
+            {
+                "Universal Render Pipeline/Particles/Unlit",
+                "Particles/Standard Unlit",
+                "Sprites/Default"
+            };
+            for (int i = 0; i < candidates.Length; i++)
+            {
+                Shader s = Shader.Find(candidates[i]);
+                if (s != null) return s;
+            }
+            return FindLitShader();
+        }
+
+        public static Material CreateSafeMaterial(Shader preferredShader = null)
+        {
+            Shader s = preferredShader != null ? preferredShader : FindLitShader();
+            if (s != null)
+            {
+                return new Material(s);
+            }
+
+            if (GraphicsSettings.currentRenderPipeline != null &&
+                GraphicsSettings.currentRenderPipeline.defaultMaterial != null)
+            {
+                return new Material(GraphicsSettings.currentRenderPipeline.defaultMaterial);
+            }
+
+            return new Material(Shader.Find("Hidden/Internal-Colored"));
+        }
+
+        public static Material CreateSafeLitMaterial(Color color, float smoothness = 0.25f, float metallic = 0f, bool instancing = true)
+        {
+            Material m = CreateSafeMaterial(FindLitShader());
+            m.enableInstancing = instancing;
+            if (m.HasProperty("_BaseColor")) m.SetColor("_BaseColor", color);
+            m.color = color;
+            if (m.HasProperty("_Smoothness")) m.SetFloat("_Smoothness", smoothness);
+            if (m.HasProperty("_Metallic")) m.SetFloat("_Metallic", metallic);
+            return m;
         }
     }
 }

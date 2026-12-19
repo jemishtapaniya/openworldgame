@@ -23,10 +23,55 @@ namespace BusGame.Editor
         {
             EnsureFolders();
             EnsureUrpAsset();
+            EnsureAlwaysIncludedShaders();
             EnsureMainScene();
             AssetDatabase.SaveAssets();
             AssetDatabase.Refresh();
             Debug.Log("[SceneSetupTool] Main.unity and URP pipeline configured.");
+        }
+
+        public static void EnsureAlwaysIncludedShaders()
+        {
+            string[] shaderNames =
+            {
+                "Universal Render Pipeline/Lit",
+                "Universal Render Pipeline/Simple Lit",
+                "Universal Render Pipeline/Particles/Unlit",
+                "Skybox/Procedural",
+                "Sprites/Default",
+                "UI/Default"
+            };
+
+            Object[] graphicsAssets = AssetDatabase.LoadAllAssetsAtPath("ProjectSettings/GraphicsSettings.asset");
+            if (graphicsAssets == null || graphicsAssets.Length == 0) return;
+
+            SerializedObject gs = new SerializedObject(graphicsAssets[0]);
+            SerializedProperty list = gs.FindProperty("m_AlwaysIncludedShaders");
+            if (list == null) return;
+
+            for (int i = 0; i < shaderNames.Length; i++)
+            {
+                Shader sh = Shader.Find(shaderNames[i]);
+                if (sh == null) continue;
+
+                bool exists = false;
+                for (int j = 0; j < list.arraySize; j++)
+                {
+                    if (list.GetArrayElementAtIndex(j).objectReferenceValue == sh)
+                    {
+                        exists = true;
+                        break;
+                    }
+                }
+                if (!exists)
+                {
+                    int idx = list.arraySize;
+                    list.InsertArrayElementAtIndex(idx);
+                    list.GetArrayElementAtIndex(idx).objectReferenceValue = sh;
+                }
+            }
+
+            gs.ApplyModifiedProperties();
         }
 
         public static void EnsureFolders()

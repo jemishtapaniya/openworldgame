@@ -1,3 +1,4 @@
+using BusGame.Utils;
 using BusGame.Vehicle;
 using UnityEngine;
 
@@ -9,7 +10,7 @@ namespace BusGame.Driver
     /// </summary>
     public static class ProceduralDriverRigBuilder
     {
-        private static Shader UrpLit => Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Standard");
+        private static Shader UrpLit => UnityCompat.FindLitShader();
 
         public static DriverController SpawnDriverInBus(BuiltBusRig busRig)
         {
@@ -122,11 +123,7 @@ namespace BusGame.Driver
 
         private static Material MakeMat(Color color, float smoothness)
         {
-            Material m = new Material(UrpLit) { enableInstancing = true };
-            m.SetColor("_BaseColor", color);
-            m.color = color;
-            m.SetFloat("_Smoothness", smoothness);
-            return m;
+            return UnityCompat.CreateSafeLitMaterial(color, smoothness, 0f, instancing: true);
         }
     }
 }

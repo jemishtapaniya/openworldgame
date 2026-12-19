@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using BusGame.Utils;
 using UnityEngine;
 
 namespace BusGame.Vehicle
@@ -22,7 +23,7 @@ namespace BusGame.Vehicle
     /// </summary>
     public static class BusVisualBuilder
     {
-        private static Shader UrpLit => Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Standard");
+        private static Shader UrpLit => UnityCompat.FindLitShader();
 
         public static BuiltBusRig CreateCityBus(Vector3 spawnPos, Quaternion spawnRot)
         {
@@ -318,36 +319,31 @@ namespace BusGame.Vehicle
 
         private static Material MakeMat(Color color, float smoothness, float metallic)
         {
-            Material m = new Material(UrpLit) { enableInstancing = true };
-            m.SetColor("_BaseColor", color);
-            m.color = color;
-            m.SetFloat("_Smoothness", smoothness);
-            m.SetFloat("_Metallic", metallic);
-            return m;
+            return UnityCompat.CreateSafeLitMaterial(color, smoothness, metallic, instancing: true);
         }
 
         private static Material MakeEmissiveMat(Color baseColor, Color emission)
         {
             Material m = MakeMat(baseColor, 0.4f, 0f);
             m.EnableKeyword("_EMISSION");
-            m.SetColor("_EmissionColor", emission);
+            if (m.HasProperty("_EmissionColor")) m.SetColor("_EmissionColor", emission);
             return m;
         }
 
         private static Material MakeGlassMat()
         {
-            Material m = new Material(UrpLit);
+            Material m = UnityCompat.CreateSafeMaterial(UrpLit);
             Color tint = new Color(0.14f, 0.24f, 0.30f, 0.38f);
-            m.SetColor("_BaseColor", tint);
+            if (m.HasProperty("_BaseColor")) m.SetColor("_BaseColor", tint);
             m.color = tint;
-            m.SetFloat("_Smoothness", 0.92f);
-            m.SetFloat("_Metallic", 0.1f);
+            if (m.HasProperty("_Smoothness")) m.SetFloat("_Smoothness", 0.92f);
+            if (m.HasProperty("_Metallic")) m.SetFloat("_Metallic", 0.1f);
             // Configure URP Transparent surface
-            m.SetFloat("_Surface", 1f);
-            m.SetFloat("_Blend", 0f);
-            m.SetFloat("_ZWrite", 0f);
-            m.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.SrcAlpha);
-            m.SetInt("_DstBlend", (int)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+            if (m.HasProperty("_Surface")) m.SetFloat("_Surface", 1f);
+            if (m.HasProperty("_Blend")) m.SetFloat("_Blend", 0f);
+            if (m.HasProperty("_ZWrite")) m.SetFloat("_ZWrite", 0f);
+            if (m.HasProperty("_SrcBlend")) m.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.SrcAlpha);
+            if (m.HasProperty("_DstBlend")) m.SetInt("_DstBlend", (int)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
             m.renderQueue = (int)UnityEngine.Rendering.RenderQueue.Transparent;
             m.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
             return m;

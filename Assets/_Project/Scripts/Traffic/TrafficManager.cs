@@ -48,7 +48,7 @@ namespace BusGame.Traffic
             _playerBus = playerBus;
             _originShifter = shifter;
             _roadGraph = new RoadGraph(_mapManager.Elevation, _mapManager.TileSizeMeters);
-            _litShader = Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Standard");
+            _litShader = UnityCompat.FindLitShader();
 
             _mapManager.OnTileLoaded += HandleTileLoaded;
             _mapManager.OnTileUnloaded += HandleTileUnloaded;
@@ -296,12 +296,9 @@ namespace BusGame.Traffic
                 ? new Color(0.86f, 0.84f, 0.78f)
                 : carPalette[Random.Range(0, carPalette.Length)];
 
-            Material bodyMat = new Material(_litShader) { enableInstancing = true };
-            bodyMat.color = bodyColor;
-            bodyMat.SetFloat("_Smoothness", 0.65f);
+            Material bodyMat = UnityCompat.CreateSafeLitMaterial(bodyColor, 0.65f, 0f, instancing: true);
 
-            Material darkMat = new Material(_litShader) { enableInstancing = true };
-            darkMat.color = new Color(0.12f, 0.13f, 0.15f);
+            Material darkMat = UnityCompat.CreateSafeLitMaterial(new Color(0.12f, 0.13f, 0.15f), 0.3f, 0f, instancing: true);
 
             BoxCollider col = ai.GetComponent<BoxCollider>();
 

@@ -429,9 +429,21 @@ namespace BusGame.UI
 
         private static Font GetDefaultFont()
         {
-            Font f = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
-            if (f == null) f = Resources.GetBuiltinResource<Font>("Arial.ttf");
-            return f;
+            try
+            {
+                Font f = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+                if (f != null) return f;
+            }
+            catch { }
+
+            try
+            {
+                Font f = Resources.GetBuiltinResource<Font>("Arial.ttf");
+                if (f != null) return f;
+            }
+            catch { }
+
+            return Font.CreateDynamicFontFromOSFont("Arial", 16);
         }
 
         private static GameObject CreateOverlayPanel(Transform parent, string name, Color bg)

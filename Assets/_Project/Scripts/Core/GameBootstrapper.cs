@@ -29,6 +29,7 @@ namespace BusGame.Core
         private BuiltBusRig _busRig;
         private BusCameraController _cameraController;
         private float _savePositionTimer;
+        private string _startupError;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         private static void AutoCreateIfMissing()
@@ -42,76 +43,98 @@ namespace BusGame.Core
 
         private async void Start()
         {
-            Screen.sleepTimeout = SleepTimeout.NeverSleep;
-            GameSettings.Load();
-
-            // 1. Register swappable Auth and Data services
-            IAuthService authService = new MockEmailAuthService();
-            IDataService dataService = new LocalJsonDataService();
-            ServiceLocator.Clear();
-            ServiceLocator.Register(authService);
-            ServiceLocator.Register(dataService);
-
-            // 2. Core managers
-            _stateManager = gameObject.AddComponent<GameStateManager>();
-            _originShifter = gameObject.AddComponent<WorldOriginShifter>();
-            _mapManager = CreateChildManager<MapChunkManager>("MapChunkManager");
-            _trafficManager = CreateChildManager<TrafficManager>("TrafficManager");
-            _pedestrianManager = CreateChildManager<PedestrianManager>("PedestrianManager");
-            _environmentManager = CreateChildManager<EnvironmentManager>("EnvironmentManager");
-
-            // 3. Spawn single CityBus + single animated BusDriver
-            _busRig = BusVisualBuilder.CreateCityBus(new Vector3(0f, 1.0f, 0f), Quaternion.identity);
-            _originShifter.SetTrackedTarget(_busRig.Root.transform);
-            _originShifter.RegisterRoot(_busRig.Root.transform);
-            ProceduralDriverRigBuilder.SpawnDriverInBus(_busRig);
-
-            // 4. Camera setup
-            Camera cam = Camera.main;
-            if (cam == null)
+            try
             {
-                GameObject camGo = new GameObject("Main Camera");
-                camGo.tag = "MainCamera";
-                cam = camGo.AddComponent<Camera>();
-                camGo.AddComponent<AudioListener>();
-            }
-            _cameraController = cam.gameObject.GetComponent<BusCameraController>() ?? cam.gameObject.AddComponent<BusCameraController>();
-            _cameraController.Bind(_busRig.Root.transform, _busRig.CabinCameraAnchor, _busRig.Controller, _busRig.Input);
+                Screen.sleepTimeout = SleepTimeout.NeverSleep;
+                GameSettings.Load();
 
-            // 5. Environment & Quality
-            _environmentManager.Initialize(_mapManager, _busRig.Root.transform);
-            _trafficManager.Initialize(_mapManager, _busRig.Root.transform, _originShifter);
-            _pedestrianManager.Initialize(_trafficManager, _busRig.Root.transform, _originShifter);
-            QualityPresetManager.ApplyPreset(GameSettings.Current.qualityPreset, _mapManager, _trafficManager, _pedestrianManager);
+                // 1. Register swappable Auth and Data services
+                IAuthService authService = new MockEmailAuthService();
+                IDataService dataService = new LocalJsonDataService();
+                ServiceLocator.Clear();
+                ServiceLocator.Register(authService);
+                ServiceLocator.Register(dataService);
 
-            // 6. UI
-            _uiBuilder = CreateChildManager<RuntimeUiBuilder>("RuntimeUiBuilder");
-            _uiBuilder.BuildAll(_stateManager, _busRig.Controller, _busRig.Input, _busRig.LightsAndDoors, _mapManager, _originShifter);
-            HookUiCallbacks();
+                // 2. Core managers
+                _stateManager = gameObject.AddComponent<GameStateManager>();
+                _originShifter = gameObject.AddComponent<WorldOriginShifter>();
+                _mapManager = CreateChildManager<MapChunkManager>("MapChunkManager");
+                _trafficManager = CreateChildManager<TrafficManager>("TrafficManager");
+                _pedestrianManager = CreateChildManager<PedestrianManager>("PedestrianManager");
+                _environmentManager = CreateChildManager<EnvironmentManager>("EnvironmentManager");
 
-            // 7. Restore saved email session
-            AuthSession restored = await authService.RestoreSessionAsync();
-            if (restored != null && restored.IsValid())
-            {
-                await SaveLoginProfileAsync(restored);
-                var lastPos = await dataService.LoadLastPosition();
-                _uiBuilder.SetResumeLastPositionAvailable(lastPos != null);
-                _stateManager.SetState(GameState.LocationSelect);
-            }
-            else
-            {
-                _stateManager.SetState(GameState.Login);
-            }
+                // 3. Spawn single CityBus + single animated BusDriver
+                _busRig = BusVisualBuilder.CreateCityBus(new Vector3(0f, 1.0f, 0f), Quaternion.identity);
+                _originShifter.SetTrackedTarget(_busRig.Root.transform);
+                _originShifter.RegisterRoot(_busRig.Root.transform);
+                ProceduralDriverRigBuilder.SpawnDriverInBus(_busRig);
 
-            authService.OnAuthStateChanged += async session =>
-            {
-                if (session != null && session.IsValid())
+                // 4. Camera setup
+                Camera cam = Camera.main;
+                if (cam == null)
                 {
-                    await SaveLoginProfileAsync(session);
-                    var lp = await dataService.LoadLastPosition();
-                    _uiBuilder.SetResumeLastPositionAvailable(lp != null);
+                    GameObject camGo = new GameObject("Main Camera");
+                    camGo.tag = "MainCamera";
+                    cam = camGo.AddComponent<Camera>();
+                    camGo.AddComponent<AudioListener>();
                 }
+                _cameraController = cam.gameObject.GetComponent<BusCameraController>() ?? cam.gameObject.AddComponent<BusCameraController>();
+                _cameraController.Bind(_busRig.Root.transform, _busRig.CabinCameraAnchor, _busRig.Controller, _busRig.Input);
+
+                // 5. Environment & Quality
+                _environmentManager.Initialize(_mapManager, _busRig.Root.transform);
+                _trafficManager.Initialize(_mapManager, _busRig.Root.transform, _originShifter);
+                _pedestrianManager.Initialize(_trafficManager, _busRig.Root.transform, _originShifter);
+                QualityPresetManager.ApplyPreset(GameSettings.Current.qualityPreset, _mapManager, _trafficManager, _pedestrianManager);
+
+                // 6. UI
+                _uiBuilder = CreateChildManager<RuntimeUiBuilder>("RuntimeUiBuilder");
+                _uiBuilder.BuildAll(_stateManager, _busRig.Controller, _busRig.Input, _busRig.LightsAndDoors, _mapManager, _originShifter);
+                HookUiCallbacks();
+
+                // 7. Restore saved email session
+                AuthSession restored = await authService.RestoreSessionAsync();
+                if (restored != null && restored.IsValid())
+                {
+                    await SaveLoginProfileAsync(restored);
+                    var lastPos = await dataService.LoadLastPosition();
+                    _uiBuilder.SetResumeLastPositionAvailable(lastPos != null);
+                    _stateManager.SetState(GameState.LocationSelect);
+                }
+                else
+                {
+                    _stateManager.SetState(GameState.Login);
+                }
+
+                authService.OnAuthStateChanged += async session =>
+                {
+                    if (session != null && session.IsValid())
+                    {
+                        await SaveLoginProfileAsync(session);
+                        var lp = await dataService.LoadLastPosition();
+                        _uiBuilder.SetResumeLastPositionAvailable(lp != null);
+                    }
+                };
+            }
+            catch (System.Exception ex)
+            {
+                _startupError = ex.ToString();
+                Debug.LogException(ex);
+            }
+        }
+
+        private void OnGUI()
+        {
+            if (string.IsNullOrEmpty(_startupError)) return;
+            GUIStyle style = new GUIStyle(GUI.skin.box)
+            {
+                fontSize = 18,
+                alignment = TextAnchor.UpperLeft,
+                wordWrap = true
             };
+            style.normal.textColor = Color.white;
+            GUI.Box(new Rect(20, 20, Screen.width - 40, Screen.height - 40),
+                "BusGame Startup Error:\n\n" + _startupError, style);
         }
 
         private void HookUiCallbacks()

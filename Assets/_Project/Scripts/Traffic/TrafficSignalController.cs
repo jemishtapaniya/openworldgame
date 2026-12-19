@@ -1,3 +1,4 @@
+using BusGame.Utils;
 using UnityEngine;
 
 namespace BusGame.Traffic
@@ -38,9 +39,8 @@ namespace BusGame.Traffic
 
         private void BuildVisualPole()
         {
-            Shader lit = Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Standard");
-            Material poleMat = new Material(lit) { enableInstancing = true };
-            poleMat.color = new Color(0.22f, 0.24f, 0.26f);
+            Shader lit = UnityCompat.FindLitShader();
+            Material poleMat = UnityCompat.CreateSafeLitMaterial(new Color(0.22f, 0.24f, 0.26f), 0.2f, 0f, instancing: true);
 
             GameObject pole = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
             pole.transform.SetParent(transform, false);
@@ -69,7 +69,7 @@ namespace BusGame.Traffic
             lamp.transform.localScale = scale;
             Destroy(lamp.GetComponent<Collider>());
             Renderer r = lamp.GetComponent<Renderer>();
-            r.material = new Material(lit);
+            r.material = UnityCompat.CreateSafeMaterial(lit);
             return r;
         }
 
