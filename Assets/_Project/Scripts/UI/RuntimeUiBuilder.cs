@@ -248,20 +248,21 @@ namespace BusGame.UI
             RectTransform hudRect = _hudPanel.AddComponent<RectTransform>();
             StretchFull(hudRect);
 
-            // Top-Left: OSM Minimap + Coords
-            RectTransform minimapBox = CreatePanel(_hudPanel.transform, "MinimapBox", new Vector2(18, -18), new Vector2(174, 198), new Vector2(0, 1), new Vector2(0, 1), new Color(0.06f, 0.08f, 0.12f, 0.82f));
+            // Top-Right: OSM Minimap + Coords (matches BUSSID layout)
+            RectTransform minimapBox = CreatePanel(_hudPanel.transform, "MinimapBox", new Vector2(-18, -14), new Vector2(184, 184), new Vector2(1, 1), new Vector2(1, 1), new Color(0.06f, 0.08f, 0.12f, 0.84f));
             GameObject mapImgGo = new GameObject("MinimapRawImage");
             mapImgGo.transform.SetParent(minimapBox, false);
             RectTransform mapImgRect = mapImgGo.AddComponent<RectTransform>();
             mapImgRect.anchoredPosition = new Vector2(0, 10);
-            mapImgRect.sizeDelta = new Vector2(158, 158);
+            mapImgRect.sizeDelta = new Vector2(168, 148);
             RawImage rawMap = mapImgGo.AddComponent<RawImage>();
             _minimap = mapImgGo.AddComponent<MinimapRenderer>();
             _minimap.Initialize(rawMap, map, bus.transform, shifter);
-            Text coordsText = CreateLabel(minimapBox, "0.0000, 0.0000", 11, TextAnchor.MiddleCenter, new Vector2(0, -82), new Vector2(166, 22), color: new Color(0.8f, 0.86f, 0.94f));
+            Text coordsText = CreateLabel(minimapBox, "0.0000, 0.0000", 11, TextAnchor.MiddleCenter, new Vector2(0, -76), new Vector2(174, 20), color: new Color(0.84f, 0.88f, 0.95f));
 
-            // Top-Center: Compact Cluster (Indicators, Gear, Speedometer, Fuel, Headlight, Handbrake)
+            // Old Top-Center Cluster hidden (replaced by bottom-center BUSSID telemetry strip in NativeHudControlsUI)
             RectTransform cluster = CreatePanel(_hudPanel.transform, "ClusterBox", new Vector2(0, -14), new Vector2(360, 84), new Vector2(0.5f, 1), new Vector2(0.5f, 1), new Color(0.06f, 0.08f, 0.12f, 0.82f));
+            cluster.gameObject.SetActive(false);
             Text speedText = CreateLabel(cluster, "000\nKM/H", 26, TextAnchor.MiddleCenter, new Vector2(0, 4), new Vector2(110, 66), FontStyle.Bold);
             Text gearText = CreateLabel(cluster, "D1", 24, TextAnchor.MiddleCenter, new Vector2(-95, 6), new Vector2(64, 48), FontStyle.Bold, new Color(1f, 0.82f, 0.28f));
 

@@ -135,8 +135,8 @@ namespace BusGame.Map
 
         private static Texture2D GenerateRoadTexture()
         {
-            const int w = 512;
-            const int h = 512;
+            const int w = 256;
+            const int h = 256;
             var tex = new Texture2D(w, h, TextureFormat.RGBA32, true)
             {
                 wrapMode = TextureWrapMode.Repeat,
@@ -150,20 +150,20 @@ namespace BusGame.Map
                 for (int x = 0; x < w; x++)
                 {
                     float fineGrain = ((float)rng.NextDouble() - 0.5f) * 0.06f;
-                    float macroPatch = Mathf.Sin(x * 0.045f) * Mathf.Cos(y * 0.032f) * 0.015f;
-                    float leftLane = Mathf.Exp(-Mathf.Pow((x - w * 0.28f) / 36f, 2f)) * 0.04f;
-                    float rightLane = Mathf.Exp(-Mathf.Pow((x - w * 0.72f) / 36f, 2f)) * 0.04f;
+                    float macroPatch = Mathf.Sin(x * 0.09f) * Mathf.Cos(y * 0.064f) * 0.015f;
+                    float leftLane = Mathf.Exp(-Mathf.Pow((x - w * 0.28f) / 18f, 2f)) * 0.04f;
+                    float rightLane = Mathf.Exp(-Mathf.Pow((x - w * 0.72f) / 18f, 2f)) * 0.04f;
                     float baseV = 0.145f + fineGrain + macroPatch - leftLane - rightLane;
                     Color c = new Color(baseV, baseV + 0.004f, baseV + 0.010f, 1f);
 
                     // Crisp weathered white shoulder lines
-                    if ((x >= 16 && x <= 25) || (x >= w - 26 && x <= w - 17))
+                    if ((x >= 8 && x <= 12) || (x >= w - 13 && x <= w - 9))
                         c = new Color(0.84f, 0.84f, 0.81f, 1f) * (0.94f + fineGrain);
 
                     // Double dashed yellow/amber centerline divider
-                    if ((x >= w / 2 - 7 && x <= w / 2 - 2) || (x >= w / 2 + 2 && x <= w / 2 + 7))
+                    if ((x >= w / 2 - 4 && x <= w / 2 - 1) || (x >= w / 2 + 1 && x <= w / 2 + 4))
                     {
-                        if ((y % 128) < 70)
+                        if ((y % 64) < 35)
                             c = new Color(0.88f, 0.70f, 0.18f, 1f) * (0.95f + fineGrain);
                     }
 

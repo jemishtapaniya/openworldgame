@@ -65,6 +65,7 @@ namespace BusGame.Core
         {
             currentWeather = weather;
             _weatherTimer = 0f;
+            if (_reflectionProbe != null) _reflectionProbe.RenderProbe();
         }
 
         public void CycleWeather()
@@ -185,10 +186,12 @@ namespace BusGame.Core
             probeGo.transform.SetParent(transform, false);
             _reflectionProbe = probeGo.AddComponent<ReflectionProbe>();
             _reflectionProbe.mode = ReflectionProbeMode.Realtime;
-            _reflectionProbe.refreshMode = ReflectionProbeRefreshMode.EveryFrame;
-            _reflectionProbe.timeSlicingMode = ReflectionProbeTimeSlicingMode.AllFacesAtOnce;
+            // NEVER use EveryFrame + AllFacesAtOnce on Android (renders 6 extra full passes per frame and freezes the phone!)
+            _reflectionProbe.refreshMode = ReflectionProbeRefreshMode.ViaScripting;
+            _reflectionProbe.timeSlicingMode = ReflectionProbeTimeSlicingMode.IndividualFaces;
             _reflectionProbe.size = new Vector3(120f, 60f, 120f);
             _reflectionProbe.resolution = 64;
+            _reflectionProbe.RenderProbe();
         }
 
         private void Update()

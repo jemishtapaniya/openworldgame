@@ -58,18 +58,32 @@ namespace BusGame.Vehicle
             AddPart(visual.transform, "GoldStripeLeft", PrimitiveType.Cube, new Vector3(-1.27f, 1.25f, 0f), new Vector3(0.02f, 0.14f, 11.35f), stripeMat, false, allRenderers);
             AddPart(visual.transform, "GoldStripeRight", PrimitiveType.Cube, new Vector3(1.27f, 1.25f, 0.2f), new Vector3(0.02f, 0.14f, 10.55f), stripeMat, false, allRenderers);
 
-            // Front & Rear bumpers + masks
-            AddPart(visual.transform, "FrontBumper", PrimitiveType.Cube, new Vector3(0f, 0.62f, 5.72f), new Vector3(2.50f, 0.32f, 0.20f), darkTrimMat, true, allRenderers);
-            AddPart(visual.transform, "FrontLowerMask", PrimitiveType.Cube, new Vector3(0f, 1.08f, 5.68f), new Vector3(2.48f, 0.66f, 0.12f), bodyPaintMat, true, allRenderers);
-            AddPart(visual.transform, "FrontHeader", PrimitiveType.Cube, new Vector3(0f, 2.86f, 5.66f), new Vector3(2.48f, 0.44f, 0.16f), bodyPaintMat, false, allRenderers);
-            AddPart(visual.transform, "DestinationBoard", PrimitiveType.Cube, new Vector3(0f, 2.88f, 5.75f), new Vector3(1.45f, 0.24f, 0.04f), MakeEmissiveMat(new Color(0.1f, 0.1f, 0.1f), new Color(1f, 0.65f, 0.1f) * 1.6f), false, allRenderers);
+            // Front & Rear bumpers + sculpted coach mask, grille, wipers & roof fairing
+            AddPart(visual.transform, "FrontBumper", PrimitiveType.Cube, new Vector3(0f, 0.62f, 5.74f), new Vector3(2.50f, 0.30f, 0.24f), darkTrimMat, true, allRenderers);
+            AddPart(visual.transform, "FrontLowerMask", PrimitiveType.Cube, new Vector3(0f, 1.08f, 5.68f), new Vector3(2.48f, 0.66f, 0.14f), bodyPaintMat, true, allRenderers);
+            AddPart(visual.transform, "FrontGrille", PrimitiveType.Cube, new Vector3(0f, 0.88f, 5.77f), new Vector3(1.28f, 0.22f, 0.05f), darkTrimMat, false, allRenderers);
+            AddPart(visual.transform, "FrontChromeBar", PrimitiveType.Cube, new Vector3(0f, 1.18f, 5.76f), new Vector3(1.92f, 0.07f, 0.04f), rimMat, false, allRenderers);
+            AddPart(visual.transform, "WiperLeft", PrimitiveType.Cube, new Vector3(-0.52f, 1.56f, 5.71f), new Vector3(0.72f, 0.04f, 0.04f), darkTrimMat, false, allRenderers, Quaternion.Euler(0f, 0f, 18f));
+            AddPart(visual.transform, "WiperRight", PrimitiveType.Cube, new Vector3(0.52f, 1.56f, 5.71f), new Vector3(0.72f, 0.04f, 0.04f), darkTrimMat, false, allRenderers, Quaternion.Euler(0f, 0f, -18f));
+            AddPart(visual.transform, "FrontHeader", PrimitiveType.Cube, new Vector3(0f, 2.86f, 5.64f), new Vector3(2.48f, 0.44f, 0.18f), bodyPaintMat, false, allRenderers, Quaternion.Euler(8f, 0f, 0f));
+            AddPart(visual.transform, "FrontRoofCap", PrimitiveType.Cube, new Vector3(0f, 3.12f, 5.42f), new Vector3(2.46f, 0.18f, 0.56f), roofWhiteMat, false, allRenderers, Quaternion.Euler(14f, 0f, 0f));
+            AddPart(visual.transform, "DestinationBoard", PrimitiveType.Cube, new Vector3(0f, 2.88f, 5.74f), new Vector3(1.48f, 0.24f, 0.04f), MakeEmissiveMat(new Color(0.1f, 0.1f, 0.1f), new Color(1f, 0.65f, 0.1f) * 1.8f), false, allRenderers);
 
-            AddPart(visual.transform, "RearBumper", PrimitiveType.Cube, new Vector3(0f, 0.62f, -5.72f), new Vector3(2.50f, 0.32f, 0.20f), darkTrimMat, true, allRenderers);
-            AddPart(visual.transform, "RearPanel", PrimitiveType.Cube, new Vector3(0f, 1.85f, -5.68f), new Vector3(2.48f, 2.15f, 0.12f), bodyPaintMat, true, allRenderers);
+            // Wheel arch flares (removes flat box sides)
+            AddPart(visual.transform, "ArchFL", PrimitiveType.Cube, new Vector3(-1.26f, 0.72f, 3.2f), new Vector3(0.08f, 0.56f, 1.32f), darkTrimMat, false, allRenderers);
+            AddPart(visual.transform, "ArchFR", PrimitiveType.Cube, new Vector3(1.26f, 0.72f, 3.2f), new Vector3(0.08f, 0.56f, 1.32f), darkTrimMat, false, allRenderers);
+            AddPart(visual.transform, "ArchRL", PrimitiveType.Cube, new Vector3(-1.26f, 0.72f, -2.6f), new Vector3(0.08f, 0.56f, 1.32f), darkTrimMat, false, allRenderers);
+            AddPart(visual.transform, "ArchRR", PrimitiveType.Cube, new Vector3(1.26f, 0.72f, -2.6f), new Vector3(0.08f, 0.56f, 1.32f), darkTrimMat, false, allRenderers);
 
-            // Roof + AC unit
-            AddPart(visual.transform, "Roof", PrimitiveType.Cube, new Vector3(0f, 3.08f, 0f), new Vector3(2.50f, 0.14f, 11.45f), roofWhiteMat, true, allRenderers);
-            AddPart(visual.transform, "RoofACUnit", PrimitiveType.Cube, new Vector3(0f, 3.26f, -0.4f), new Vector3(1.65f, 0.26f, 2.8f), roofWhiteMat, false, allRenderers);
+            AddPart(visual.transform, "RearBumper", PrimitiveType.Cube, new Vector3(0f, 0.62f, -5.74f), new Vector3(2.50f, 0.30f, 0.24f), darkTrimMat, true, allRenderers);
+            AddPart(visual.transform, "RearPanel", PrimitiveType.Cube, new Vector3(0f, 1.85f, -5.68f), new Vector3(2.48f, 2.15f, 0.14f), bodyPaintMat, true, allRenderers);
+            AddPart(visual.transform, "RearVents", PrimitiveType.Cube, new Vector3(0f, 1.28f, -5.76f), new Vector3(1.52f, 0.52f, 0.04f), darkTrimMat, false, allRenderers);
+            AddPart(visual.transform, "RearSpoiler", PrimitiveType.Cube, new Vector3(0f, 3.08f, -5.72f), new Vector3(2.48f, 0.14f, 0.28f), stripeMat, false, allRenderers);
+
+            // Roof + twin sculpted AC pods
+            AddPart(visual.transform, "Roof", PrimitiveType.Cube, new Vector3(0f, 3.08f, 0f), new Vector3(2.50f, 0.14f, 11.15f), roofWhiteMat, true, allRenderers);
+            AddPart(visual.transform, "RoofACUnitFront", PrimitiveType.Cube, new Vector3(0f, 3.24f, 1.4f), new Vector3(1.62f, 0.24f, 2.4f), roofWhiteMat, false, allRenderers);
+            AddPart(visual.transform, "RoofACUnitRear", PrimitiveType.Cube, new Vector3(0f, 3.24f, -2.1f), new Vector3(1.56f, 0.22f, 2.1f), roofWhiteMat, false, allRenderers);
 
             // Window Pillars (Left & Right)
             float[] pillarZ = { -5.55f, -3.5f, -1.3f, 0.9f, 3.1f, 5.55f };

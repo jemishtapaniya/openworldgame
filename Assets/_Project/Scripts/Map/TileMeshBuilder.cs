@@ -99,6 +99,10 @@ namespace BusGame.Map
             var swUvs = new List<Vector2>();
             var swTris = new List<int>();
 
+            var curbVerts = new List<Vector3>();
+            var curbUvs = new List<Vector2>();
+            var curbTris = new List<int>();
+
             for (int r = 0; r < roads.Count; r++)
             {
                 OsmRoad road = roads[r];
@@ -151,12 +155,20 @@ namespace BusGame.Map
                         int si = baseSwIdx + (i - 1) * 2;
                         swTris.Add(si); swTris.Add(si + 2); swTris.Add(si + 1);
                         swTris.Add(si + 1); swTris.Add(si + 2); swTris.Add(si + 3);
+
+                        // Raised concrete roadside curbs aligned precisely with the road tangent
+                        Vector3 prevPt = road.Points[i - 1];
+                        float prevY = elev.SampleHeight(prevPt.x, prevPt.z, tileSize);
+                        AddAlignedCurb(curbVerts, curbUvs, curbTris, new Vector3(prevPt.x, prevY, prevPt.z), new Vector3(p.x, y, p.z), right, -(halfW + 0.06f), -0.24f);
+                        AddAlignedCurb(curbVerts, curbUvs, curbTris, new Vector3(prevPt.x, prevY, prevPt.z), new Vector3(p.x, y, p.z), right,  (halfW + 0.06f),  0.24f);
                     }
                 }
             }
 
             CreateBatchedMeshObject(parent, "Roads", roadVerts, roadUvs, roadTris, roadMat, addCollider: true);
             CreateBatchedMeshObject(parent, "Sidewalks", swVerts, swUvs, swTris, sidewalkMat, addCollider: true);
+            if (curbVerts.Count > 0)
+                CreateBatchedMeshObject(parent, "RoadCurbs", curbVerts, curbUvs, curbTris, sidewalkMat, addCollider: false);
         }
 
         private static void BuildAreasMesh(
@@ -483,6 +495,37 @@ namespace BusGame.Map
                 go.AddComponent<MeshCollider>().sharedMesh = mesh;
             }
             return go;
+        }
+
+        private static void AddAlignedCurb(
+            List<Vector3> verts, List<Vector2> uvs, List<int> tris,
+            Vector3 p0, Vector3 p1, Vector3 right, float innerOffset, float width)
+        {
+            const float curbH = 0.14f;
+            Vector3 in0 = p0 + right * innerOffset;
+            Vector3 in1 = p1 + right * innerOffset;
+            Vector3 out0 = in0 + right * width;
+            Vector3 out1 = in1 + right * width;
+
+            // Top face
+            int v = verts.Count;
+            verts.Add(in0 + Vector3.up * curbH);
+            verts.Add(out0 + Vector3.up * curbH);
+            verts.Add(out1 + Vector3.up * curbH);
+            verts.Add(in1 + Vector3.up * curbH);
+            uvs.Add(new Vector2(0, 0)); uvs.Add(new Vector2(1, 0)); uvs.Add(new Vector2(1, 1)); uvs.Add(new Vector2(0, 1));
+            tris.Add(v); tris.Add(v + 2); tris.Add(v + 1);
+            tris.Add(v); tris.Add(v + 3); tris.Add(v + 2);
+
+            // Inner vertical face facing asphalt
+            int sv = verts.Count;
+            verts.Add(in0);
+            verts.Add(in0 + Vector3.up * curbH);
+            verts.Add(in1 + Vector3.up * curbH);
+            verts.Add(in1);
+            uvs.Add(new Vector2(0, 0)); uvs.Add(new Vector2(0, 1)); uvs.Add(new Vector2(1, 1)); uvs.Add(new Vector2(1, 0));
+            tris.Add(sv); tris.Add(sv + 1); tris.Add(sv + 2);
+            tris.Add(sv); tris.Add(sv + 2); tris.Add(sv + 3);
         }
 
         private static void AddBox(List<Vector3> verts, List<Vector2> uvs, List<int> tris, Vector3 center, Vector3 size)

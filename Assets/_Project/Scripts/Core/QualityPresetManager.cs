@@ -20,6 +20,9 @@ namespace BusGame.Core
         {
             GameSettings.Current.qualityPreset = preset;
 
+            // Cap maximumDeltaTime so slow Android frames never cause a FixedUpdate spiral-of-death freeze
+            Time.maximumDeltaTime = 0.08f;
+
             UniversalRenderPipelineAsset urp = GraphicsSettings.currentRenderPipeline as UniversalRenderPipelineAsset;
 
             switch (preset)
@@ -41,13 +44,13 @@ namespace BusGame.Core
                 case QualityPreset.Medium:
                     Application.targetFrameRate = 30;
                     QualitySettings.lodBias = 1.0f;
-                    QualitySettings.shadowDistance = 75f;
+                    QualitySettings.shadowDistance = 65f;
                     if (urp != null)
                     {
-                        urp.renderScale = 0.92f;
+                        urp.renderScale = 0.90f;
                         urp.msaaSampleCount = 2;
-                        urp.shadowDistance = 75f;
-                        urp.shadowCascadeCount = 2;
+                        urp.shadowDistance = 65f;
+                        urp.shadowCascadeCount = 1;
                     }
                     mapManager?.SetLoadRadius(1);
                     break;

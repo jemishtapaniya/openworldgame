@@ -296,28 +296,32 @@ namespace BusGame.Traffic
                 ? new Color(0.86f, 0.84f, 0.78f)
                 : carPalette[Random.Range(0, carPalette.Length)];
 
-            Material bodyMat = UnityCompat.CreateSafeLitMaterial(bodyColor, 0.65f, 0f, instancing: true);
-
-            Material darkMat = UnityCompat.CreateSafeLitMaterial(new Color(0.12f, 0.13f, 0.15f), 0.3f, 0f, instancing: true);
+            Material bodyMat = UnityCompat.CreateSafeLitMaterial(bodyColor, 0.72f, 0.18f, instancing: true);
+            Material darkMat = UnityCompat.CreateSafeLitMaterial(new Color(0.09f, 0.10f, 0.11f), 0.25f, 0f, instancing: true);
+            Material glassMat = UnityCompat.CreateSafeLitMaterial(new Color(0.10f, 0.18f, 0.24f), 0.92f, 0.2f, instancing: true);
+            Material rimMat = UnityCompat.CreateSafeLitMaterial(new Color(0.76f, 0.78f, 0.82f), 0.85f, 0.88f, instancing: true);
+            Material headMat = UnityCompat.CreateSafeLitMaterial(new Color(1f, 0.98f, 0.88f), 0.9f, 0f, instancing: true);
+            headMat.EnableKeyword("_EMISSION");
+            if (headMat.HasProperty("_EmissionColor")) headMat.SetColor("_EmissionColor", new Color(1f, 0.96f, 0.82f) * 1.6f);
+            Material tailMat = UnityCompat.CreateSafeLitMaterial(new Color(0.85f, 0.08f, 0.06f), 0.8f, 0f, instancing: true);
+            tailMat.EnableKeyword("_EMISSION");
+            if (tailMat.HasProperty("_EmissionColor")) tailMat.SetColor("_EmissionColor", new Color(0.95f, 0.08f, 0.05f) * 1.4f);
 
             BoxCollider col = ai.GetComponent<BoxCollider>();
 
             if (type == TrafficVehicleType.Bike)
             {
-                AddChildBox(ai.transform, "Frame", new Vector3(0f, 0.62f, 0f), new Vector3(0.45f, 0.55f, 1.9f), bodyMat);
-                AddChildBox(ai.transform, "Rider", new Vector3(0f, 1.15f, -0.1f), new Vector3(0.42f, 0.65f, 0.45f), darkMat);
+                TrafficMeshBuilder.BuildBike(ai.transform, bodyMat, darkMat, rimMat, headMat, tailMat);
                 if (col != null) { col.center = new Vector3(0f, 0.7f, 0f); col.size = new Vector3(0.6f, 1.3f, 2.0f); }
             }
             else if (type == TrafficVehicleType.Truck)
             {
-                AddChildBox(ai.transform, "Cab", new Vector3(0f, 1.35f, 2.35f), new Vector3(2.25f, 1.9f, 2.0f), bodyMat);
-                AddChildBox(ai.transform, "CargoBox", new Vector3(0f, 1.65f, -1.1f), new Vector3(2.35f, 2.4f, 4.8f), bodyMat);
+                TrafficMeshBuilder.BuildTruck(ai.transform, bodyMat, glassMat, darkMat, rimMat, headMat, tailMat);
                 if (col != null) { col.center = new Vector3(0f, 1.5f, 0f); col.size = new Vector3(2.35f, 2.6f, 7.0f); }
             }
             else
             {
-                AddChildBox(ai.transform, "LowerBody", new Vector3(0f, 0.58f, 0f), new Vector3(1.82f, 0.68f, 4.2f), bodyMat);
-                AddChildBox(ai.transform, "Cabin", new Vector3(0f, 1.14f, -0.15f), new Vector3(1.56f, 0.54f, 2.15f), darkMat);
+                TrafficMeshBuilder.BuildCar(ai.transform, bodyMat, glassMat, darkMat, rimMat, headMat, tailMat);
                 if (col != null) { col.center = new Vector3(0f, 0.75f, 0f); col.size = new Vector3(1.82f, 1.4f, 4.2f); }
             }
         }
