@@ -77,6 +77,19 @@ namespace BusGame.Vehicle
             _mode = mode;
         }
 
+        public void SnapBehindTarget()
+        {
+            if (targetBus == null) return;
+            Vector3 flatForward = targetBus.forward;
+            flatForward.y = 0f;
+            if (flatForward.sqrMagnitude < 0.01f) flatForward = Vector3.forward;
+            flatForward.Normalize();
+
+            transform.position = targetBus.position - flatForward * chaseDistance + Vector3.up * chaseHeight;
+            Vector3 lookTarget = targetBus.position + Vector3.up * 2.1f + flatForward * 4.0f;
+            transform.rotation = Quaternion.LookRotation(lookTarget - transform.position, Vector3.up);
+        }
+
         private void LateUpdate()
         {
             if (targetBus == null) return;

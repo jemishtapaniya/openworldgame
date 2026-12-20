@@ -94,11 +94,11 @@ namespace BusGame.UI
         public void RefreshPanelVisibility(GameState state)
         {
             if (_loginPanel != null) _loginPanel.SetActive(state == GameState.Login);
-            // LocationSelect is rendered via NativeLocationSelectUI (IMGUI) for guaranteed Android touch reliability
+            // LocationSelect, Driving Controls, and Pause/Settings are rendered via Native IMGUI for guaranteed Android multi-touch
             if (_locationPanel != null) _locationPanel.SetActive(false);
             if (_hudPanel != null) _hudPanel.SetActive(state == GameState.Playing);
-            if (_pausePanel != null) _pausePanel.SetActive(state == GameState.Paused);
-            if (state != GameState.Paused && _settingsPanel != null) _settingsPanel.SetActive(false);
+            if (_pausePanel != null) _pausePanel.SetActive(false);
+            if (_settingsPanel != null) _settingsPanel.SetActive(false);
         }
 
         private void BuildLoginPanel(GameStateManager stateManager)
@@ -281,8 +281,9 @@ namespace BusGame.UI
             fuelFill.type = Image.Type.Filled;
             fuelFill.fillMethod = Image.FillMethod.Horizontal;
 
-            // Top-Right: Utility Buttons (Pause, Camera, Weather, Doors, Headlights)
+            // Top-Right: Utility Buttons handled by NativeHudControlsUI (multi-touch OnGUI)
             RectTransform topRight = CreatePanel(_hudPanel.transform, "TopRightBar", new Vector2(-16, -16), new Vector2(290, 88), new Vector2(1, 1), new Vector2(1, 1), Color.clear);
+            topRight.gameObject.SetActive(false);
             Button pauseBtn = CreateButton(topRight, "||", new Vector2(115, 22), new Vector2(46, 38), new Color(0.12f, 0.14f, 0.2f, 0.85f));
             Button camBtn = CreateButton(topRight, "CAM", new Vector2(58, 22), new Vector2(58, 38), new Color(0.12f, 0.14f, 0.2f, 0.85f));
             Button weatherBtn = CreateButton(topRight, "SKY", new Vector2(-4, 22), new Vector2(58, 38), new Color(0.12f, 0.14f, 0.2f, 0.85f));
@@ -300,9 +301,10 @@ namespace BusGame.UI
             lightBtn.onClick.AddListener(() => input.TriggerHeadlights());
             doorBtn.onClick.AddListener(() => input.TriggerDoors());
 
-            // Bottom-Left: Touch Steering Wheel & Buttons
+            // Bottom-Left: Touch Steering Wheel & Buttons handled by NativeHudControlsUI
             GameObject wheelContainer = new GameObject("SteeringWheelContainer");
             wheelContainer.transform.SetParent(_hudPanel.transform, false);
+            wheelContainer.SetActive(false);
             RectTransform wheelContRect = wheelContainer.AddComponent<RectTransform>();
             wheelContRect.anchorMin = wheelContRect.anchorMax = new Vector2(0, 0);
             wheelContRect.anchoredPosition = new Vector2(125, 120);
@@ -316,6 +318,7 @@ namespace BusGame.UI
 
             GameObject buttonsContainer = new GameObject("SteerButtonsContainer");
             buttonsContainer.transform.SetParent(_hudPanel.transform, false);
+            buttonsContainer.SetActive(false);
             RectTransform btnContRect = buttonsContainer.AddComponent<RectTransform>();
             btnContRect.anchorMin = btnContRect.anchorMax = new Vector2(0, 0);
             btnContRect.anchoredPosition = new Vector2(140, 95);
@@ -334,8 +337,9 @@ namespace BusGame.UI
                     input.SetUiSteering(held ? 1f : 0f);
             };
 
-            // Bottom-Right: Pedals, Gear Cycle, Handbrake, Horn
+            // Bottom-Right: Pedals handled by NativeHudControlsUI
             RectTransform rightControls = CreatePanel(_hudPanel.transform, "RightControls", new Vector2(-18, 18), new Vector2(310, 200), new Vector2(1, 0), new Vector2(1, 0), Color.clear);
+            rightControls.gameObject.SetActive(false);
 
             Button gasBtn = CreateButton(rightControls, "GAS", new Vector2(95, -28), new Vector2(88, 130), new Color(0.16f, 0.62f, 0.34f, 0.86f));
             Button brakeBtn = CreateButton(rightControls, "BRAKE", new Vector2(-4, -38), new Vector2(88, 110), new Color(0.75f, 0.20f, 0.18f, 0.86f));

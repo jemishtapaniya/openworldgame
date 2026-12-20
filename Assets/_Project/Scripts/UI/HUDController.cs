@@ -59,9 +59,9 @@ namespace BusGame.UI
 
         public void RefreshControlMode()
         {
-            SteeringInputMode mode = GameSettings.Current.steeringMode;
-            if (_wheelContainer != null) _wheelContainer.SetActive(mode == SteeringInputMode.OnScreenWheel);
-            if (_buttonsContainer != null) _buttonsContainer.SetActive(mode == SteeringInputMode.OnScreenButtons);
+            // Driving controls are rendered by NativeHudControlsUI (multi-touch OnGUI); keep uGUI duplicates hidden.
+            if (_wheelContainer != null) _wheelContainer.SetActive(false);
+            if (_buttonsContainer != null) _buttonsContainer.SetActive(false);
         }
 
         private void Update()

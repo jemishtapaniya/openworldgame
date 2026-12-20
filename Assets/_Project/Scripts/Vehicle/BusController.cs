@@ -167,10 +167,35 @@ namespace BusGame.Vehicle
             currentFuelLiters = fuelCapacityLiters;
         }
 
+        public void SetFrozen(bool frozen)
+        {
+            if (_rb == null) _rb = GetComponent<Rigidbody>();
+            if (_rb == null) return;
+            if (!frozen)
+            {
+                _rb.isKinematic = false;
+                UnityCompat.SetVelocity(_rb, Vector3.zero);
+                _rb.angularVelocity = Vector3.zero;
+            }
+            else
+            {
+                if (!_rb.isKinematic)
+                {
+                    UnityCompat.SetVelocity(_rb, Vector3.zero);
+                    _rb.angularVelocity = Vector3.zero;
+                }
+                _rb.isKinematic = true;
+            }
+        }
+
         public void ResetPhysicsAt(Vector3 pos, Quaternion rot)
         {
-            UnityCompat.SetVelocity(_rb, Vector3.zero);
-            _rb.angularVelocity = Vector3.zero;
+            if (_rb == null) _rb = GetComponent<Rigidbody>();
+            if (_rb != null && !_rb.isKinematic)
+            {
+                UnityCompat.SetVelocity(_rb, Vector3.zero);
+                _rb.angularVelocity = Vector3.zero;
+            }
             transform.SetPositionAndRotation(pos, rot);
             _currentSteerAngle = 0f;
             _engineRpm = idleRpm;

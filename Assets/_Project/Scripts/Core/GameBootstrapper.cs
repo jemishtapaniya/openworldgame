@@ -26,6 +26,10 @@ namespace BusGame.Core
         private EnvironmentManager _environmentManager;
         private RuntimeUiBuilder _uiBuilder;
         private NativeLocationSelectUI _nativeLocationUi;
+        private NativeHudControlsUI _nativeHudUi;
+        private GameObject _safetyFloor;
+        private bool _waitingForFirstTile;
+        private double _pendingHeadingY;
 
         private BuiltBusRig _busRig;
         private BusCameraController _cameraController;
@@ -65,8 +69,10 @@ namespace BusGame.Core
                 _pedestrianManager = CreateChildManager<PedestrianManager>("PedestrianManager");
                 _environmentManager = CreateChildManager<EnvironmentManager>("EnvironmentManager");
 
-                // 3. Spawn single CityBus + single animated BusDriver
-                _busRig = BusVisualBuilder.CreateCityBus(new Vector3(0f, 1.0f, 0f), Quaternion.identity);
+                // 3. Spawn temporary safety ground + single CityBus + single animated BusDriver
+                CreateSafetyFloor();
+                _busRig = BusVisualBuilder.CreateCityBus(new Vector3(0f, 0.8f, 0f), Quaternion.identity);
+                _busRig.Controller.SetFrozen(true);
                 _originShifter.SetTrackedTarget(_busRig.Root.transform);
                 _originShifter.RegisterRoot(_busRig.Root.transform);
                 ProceduralDriverRigBuilder.SpawnDriverInBus(_busRig);
@@ -94,6 +100,9 @@ namespace BusGame.Core
                 _uiBuilder.BuildAll(_stateManager, _busRig.Controller, _busRig.Input, _busRig.LightsAndDoors, _mapManager, _originShifter);
                 _nativeLocationUi = CreateChildManager<NativeLocationSelectUI>("NativeLocationSelectUI");
                 _nativeLocationUi.Initialize(_stateManager);
+                _nativeHudUi = CreateChildManager<NativeHudControlsUI>("NativeHudControlsUI");
+                _nativeHudUi.Initialize(_stateManager, _busRig.Controller, _busRig.Input, _busRig.LightsAndDoors, _cameraController, _mapManager);
+                _mapManager.OnTileLoaded += HandleFirstTileLoaded;
                 HookUiCallbacks();
 
                 // 7. Restore saved email session (or skip straight to LocationSelect while focusing on gameplay)
@@ -171,10 +180,15 @@ namespace BusGame.Core
             _uiBuilder.OnResumeLastPositionRequested = resumeAction;
             _nativeLocationUi.OnResumeLastPositionRequested = resumeAction;
             _uiBuilder.OnResetBusToRoadRequested = SnapBusToNearestRoad;
+            _nativeHudUi.OnResetBusToRoadRequested = SnapBusToNearestRoad;
             _uiBuilder.OnRefillFuelRequested = () => _busRig.Controller.RefillFuel();
+            _nativeHudUi.OnRefillFuelRequested = () => _busRig.Controller.RefillFuel();
             _uiBuilder.OnQualityPresetChanged = preset =>
                 QualityPresetManager.ApplyPreset(preset, _mapManager, _trafficManager, _pedestrianManager);
+            _nativeHudUi.OnQualityPresetChanged = preset =>
+                QualityPresetManager.ApplyPreset(preset, _mapManager, _trafficManager, _pedestrianManager);
             _uiBuilder.OnCycleWeatherRequested = () => _environmentManager.CycleWeather();
+            _nativeHudUi.OnCycleWeatherRequested = () => _environmentManager.CycleWeather();
             _uiBuilder.OnSignOutRequested = async () =>
             {
                 await PersistCurrentPositionAsync();
@@ -187,6 +201,36 @@ namespace BusGame.Core
             };
         }
 
+        private void CreateSafetyFloor()
+        {
+            if (_safetyFloor != null) return;
+            _safetyFloor = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            _safetyFloor.name = "SafetyGroundFloor";
+            _safetyFloor.transform.position = new Vector3(0f, -0.85f, 0f);
+            _safetyFloor.transform.localScale = new Vector3(2400f, 0.5f, 2400f);
+            Renderer r = _safetyFloor.GetComponent<Renderer>();
+            if (r != null) r.enabled = false; // Collision only; streamed terrain/roads render above it
+        }
+
+        private void HandleFirstTileLoaded(LoadedMapTile tile)
+        {
+            if (tile == null) return;
+            string status = tile.Data != null && tile.Data.IsFallbackSynthetic ? "Offline Grid" : "OSM Live";
+            _nativeHudUi?.SetWorldLoading(false, status);
+
+            if (!_waitingForFirstTile) return;
+            _waitingForFirstTile = false;
+
+            if (_safetyFloor != null)
+            {
+                _safetyFloor.SetActive(false); // Real streamed terrain & roads now have MeshColliders
+            }
+
+            SnapBusToNearestRoad((float)_pendingHeadingY);
+            _busRig.Controller.SetFrozen(false);
+            _cameraController.SnapBehindTarget();
+        }
+
         private async void StartWorldAt(double lat, double lon, float headingY)
         {
             try
@@ -195,15 +239,27 @@ namespace BusGame.Core
                 _pedestrianManager.ClearAll();
                 _originShifter.ResetOrigin();
 
-                _busRig.Controller.ResetPhysicsAt(new Vector3(0f, 1.2f, 0f), Quaternion.Euler(0f, headingY, 0f));
+                if (_safetyFloor != null) _safetyFloor.SetActive(true);
+                _waitingForFirstTile = true;
+                _pendingHeadingY = headingY;
+
+                // Freeze physics while map tile downloads so bus NEVER falls into the void!
+                _busRig.Controller.SetFrozen(true);
+                _busRig.Controller.ResetPhysicsAt(new Vector3(0f, 0.8f, 0f), Quaternion.Euler(0f, headingY, 0f));
+                _cameraController.SnapBehindTarget();
+
+                _nativeHudUi?.SetWorldLoading(true, "Loading...");
                 _mapManager.Initialize(lat, lon, _busRig.Root.transform, _originShifter);
                 _stateManager.SetState(GameState.Playing);
 
-                // Brief wait for initial center tile roads to spawn, then place bus cleanly on road
-                await Task.Delay(1200);
-                if (this != null && _mapManager.LoadedTiles.Count > 0 && Mathf.Approximately(headingY, 0f))
+                // Safety timeout: if tile download takes longer than 12s, unfreeze on safety floor
+                await Task.Delay(12000);
+                if (this != null && _waitingForFirstTile)
                 {
-                    SnapBusToNearestRoad();
+                    _waitingForFirstTile = false;
+                    _nativeHudUi?.SetWorldLoading(false, "Offline");
+                    _busRig.Controller.SetFrozen(false);
+                    _cameraController.SnapBehindTarget();
                 }
             }
             catch (System.Exception ex)
@@ -215,11 +271,32 @@ namespace BusGame.Core
 
         private void SnapBusToNearestRoad()
         {
+            SnapBusToNearestRoad(float.NaN);
+        }
+
+        private void SnapBusToNearestRoad(float overrideHeadingY)
+        {
             Vector3 originPos = _busRig.Root.transform.position + _originShifter.AccumulatedOffset;
             if (_mapManager.TryGetNearestRoadSpawn(originPos, out Vector3 roadWorldPos, out Quaternion roadRot))
             {
                 Vector3 shiftedPos = roadWorldPos - _originShifter.AccumulatedOffset;
+                if (!float.IsNaN(overrideHeadingY) && Mathf.Abs(overrideHeadingY) > 0.01f)
+                {
+                    roadRot = Quaternion.Euler(0f, overrideHeadingY, 0f);
+                }
+
+                // Raycast downward to place bus wheels squarely on the road MeshCollider
+                if (Physics.Raycast(shiftedPos + Vector3.up * 15f, Vector3.down, out RaycastHit hit, 40f))
+                {
+                    shiftedPos.y = hit.point.y + 0.65f;
+                }
+                else
+                {
+                    shiftedPos.y = Mathf.Max(0.65f, shiftedPos.y);
+                }
+
                 _busRig.Controller.ResetPhysicsAt(shiftedPos, roadRot);
+                _cameraController.SnapBehindTarget();
             }
         }
 
