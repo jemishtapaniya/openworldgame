@@ -7,6 +7,7 @@ namespace BusGame.Core
     {
         Login,
         LocationSelect,
+        Loading,
         Playing,
         Paused
     }

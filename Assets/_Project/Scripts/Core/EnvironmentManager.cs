@@ -233,12 +233,12 @@ namespace BusGame.Core
             Color duskSun = new Color(1f, 0.56f, 0.30f);
             float horizonFactor = 1f - Mathf.Abs(dayFactor - 0.5f) * 2f;
 
-            _sunLight.color = Color.Lerp(noonSun, duskSun, horizonFactor * 0.7f);
-            _sunLight.intensity = Mathf.Lerp(0.18f, 1.45f, dayFactor) * Mathf.Lerp(1f, 0.55f, _rainBlend);
+            _sunLight.color = Color.Lerp(noonSun, duskSun, horizonFactor * 0.65f);
+            _sunLight.intensity = Mathf.Lerp(0.24f, 1.68f, dayFactor) * Mathf.Lerp(1f, 0.58f, _rainBlend);
 
-            RenderSettings.ambientSkyColor = Color.Lerp(new Color(0.06f, 0.08f, 0.14f), new Color(0.48f, 0.62f, 0.80f), dayFactor);
-            RenderSettings.ambientEquatorColor = Color.Lerp(new Color(0.04f, 0.05f, 0.08f), new Color(0.36f, 0.40f, 0.45f), dayFactor);
-            RenderSettings.ambientGroundColor = Color.Lerp(new Color(0.02f, 0.02f, 0.03f), new Color(0.18f, 0.17f, 0.16f), dayFactor);
+            RenderSettings.ambientSkyColor = Color.Lerp(new Color(0.08f, 0.11f, 0.18f), new Color(0.56f, 0.70f, 0.90f), dayFactor);
+            RenderSettings.ambientEquatorColor = Color.Lerp(new Color(0.05f, 0.06f, 0.10f), new Color(0.42f, 0.46f, 0.52f), dayFactor);
+            RenderSettings.ambientGroundColor = Color.Lerp(new Color(0.03f, 0.03f, 0.04f), new Color(0.24f, 0.23f, 0.20f), dayFactor);
 
             if (_proceduralSky != null)
             {
@@ -280,7 +280,7 @@ namespace BusGame.Core
             Color clearFog = Color.Lerp(new Color(0.05f, 0.06f, 0.10f), new Color(0.66f, 0.75f, 0.86f), dayFactor);
             Color thickFog = Color.Lerp(new Color(0.10f, 0.11f, 0.14f), new Color(0.68f, 0.71f, 0.74f), dayFactor);
             RenderSettings.fogColor = Color.Lerp(clearFog, thickFog, _fogBlend);
-            RenderSettings.fogDensity = Mathf.Lerp(0.0012f, 0.016f, _fogBlend);
+            RenderSettings.fogDensity = Mathf.Lerp(0.00065f, 0.015f, _fogBlend);
         }
 
         private static AudioClip GenerateRainLoopClip()

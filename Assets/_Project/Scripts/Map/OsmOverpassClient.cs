@@ -12,9 +12,9 @@ using UnityEngine.Networking;
 namespace BusGame.Map
 {
     /// <summary>
-    /// Downloads and parses OpenStreetMap features (roads, buildings, water, parks, traffic signals)
-    /// for a 500m map tile via Overpass API, with strict 1-at-a-time request serialization,
-    /// multiple mirror fallback, disk JSON caching, and offline synthetic fallback.
+    /// Downloads and parses real-world OpenStreetMap features (roads, buildings, water, parks, traffic signals)
+    /// using the official OSM v0.6 JSON API (fast, reliable) plus 4 Overpass API mirrors with strict
+    /// 1-at-a-time request serialization, disk JSON caching, and deterministic offline fallback.
     /// </summary>
     public class OsmOverpassClient
     {
@@ -31,7 +31,7 @@ namespace BusGame.Map
 
         private readonly MapCacheStorage _cache;
         private float _lastNetworkRequestTime = -10f;
-        private const float MinRequestIntervalSeconds = 0.85f;
+        private const float MinRequestIntervalSeconds = 0.75f;
 
         public string LastErrorMessage { get; private set; } = string.Empty;
 
@@ -47,7 +47,7 @@ namespace BusGame.Map
             double originLon,
             bool allowNetwork = true)
         {
-            // 1. Check disk cache first (only accept valid non-empty JSON)
+            // 1. Check disk cache first
             if (_cache.TryLoadOsmJson(originLat, originLon, coord, out string cachedJson))
             {
                 MapTileData parsed = ParseOverpassJson(cachedJson, coord, originLat, originLon);
@@ -55,13 +55,12 @@ namespace BusGame.Map
                     return parsed;
             }
 
-            // 2. Query Overpass API (strictly serialized so 9 tiles never cause HTTP 429)
+            // 2. Fetch live real-world OSM data (strictly 1 request at a time to prevent HTTP 429)
             if (allowNetwork)
             {
                 await RequestGate.WaitAsync();
                 try
                 {
-                    // Re-check cache in case it finished while queued
                     if (_cache.TryLoadOsmJson(originLat, originLon, coord, out string lateCached))
                     {
                         MapTileData lateParsed = ParseOverpassJson(lateCached, coord, originLat, originLon);
@@ -74,8 +73,23 @@ namespace BusGame.Map
                     (double south, double west) = GeoUtils.WorldToLatLon(swWorld, originLat, originLon);
                     (double north, double east) = GeoUtils.WorldToLatLon(neWorld, originLat, originLon);
 
-                    string query = BuildOverpassQuery(south, west, north, east);
+                    // 2A. Try official OpenStreetMap v0.6 JSON map endpoint FIRST (very fast, high uptime, same elements schema)
+                    await WaitRateLimitAsync();
+                    var (osmApiJson, osmApiErr) = await GetOfficialOsmMapJsonAsync(south, west, north, east);
+                    if (!string.IsNullOrEmpty(osmApiJson))
+                    {
+                        MapTileData parsed = ParseOverpassJson(osmApiJson, coord, originLat, originLon);
+                        if (parsed != null && (parsed.Roads.Count > 0 || parsed.Buildings.Count > 0))
+                        {
+                            _cache.SaveOsmJson(originLat, originLon, coord, osmApiJson);
+                            LastErrorMessage = string.Empty;
+                            return parsed;
+                        }
+                    }
+                    LastErrorMessage = osmApiErr;
 
+                    // 2B. Fallback across 4 Overpass API mirrors
+                    string query = BuildOverpassQuery(south, west, north, east);
                     for (int attempt = 0; attempt < OverpassEndpoints.Length; attempt++)
                     {
                         await WaitRateLimitAsync();
@@ -83,13 +97,13 @@ namespace BusGame.Map
                         if (!string.IsNullOrEmpty(responseJson))
                         {
                             MapTileData parsed = ParseOverpassJson(responseJson, coord, originLat, originLon);
-                            if (parsed != null)
+                            if (parsed != null && (parsed.Roads.Count > 0 || parsed.Buildings.Count > 0))
                             {
                                 _cache.SaveOsmJson(originLat, originLon, coord, responseJson);
                                 LastErrorMessage = string.Empty;
                                 return parsed;
                             }
-                            LastErrorMessage = "Parse err";
+                            LastErrorMessage = "Empty OSM";
                         }
                         else
                         {
@@ -103,7 +117,6 @@ namespace BusGame.Map
                 }
             }
 
-            // 3. Offline / Rate-limit fallback: deterministic city grid so driving is never blocked
             Debug.LogWarning($"[OsmOverpassClient] Using procedural fallback tile for {coord} ({LastErrorMessage}).");
             return GenerateFallbackTile(coord, tileSizeMeters);
         }
@@ -117,6 +130,36 @@ namespace BusGame.Map
                 await Task.Delay(waitMs);
             }
             _lastNetworkRequestTime = Time.realtimeSinceStartup;
+        }
+
+        private static async Task<(string json, string error)> GetOfficialOsmMapJsonAsync(double south, double west, double north, double east)
+        {
+            string url = string.Format(
+                CultureInfo.InvariantCulture,
+                "https://api.openstreetmap.org/api/0.6/map.json?bbox={0:F6},{1:F6},{2:F6},{3:F6}",
+                west, south, east, north);
+
+            using (UnityWebRequest req = UnityWebRequest.Get(url))
+            {
+                req.SetRequestHeader("Accept", "application/json");
+                req.SetRequestHeader("User-Agent", "CityBusOpenWorldUnity/1.2 (Android)");
+                req.timeout = 18;
+
+                var op = req.SendWebRequest();
+                while (!op.isDone) await Task.Yield();
+
+                if (req.result == UnityWebRequest.Result.Success)
+                {
+                    string text = req.downloadHandler.text;
+                    if (!string.IsNullOrEmpty(text) && text.Contains("\"elements\""))
+                        return (text, string.Empty);
+                    return (null, "OSM BadJSON");
+                }
+
+                string err = req.responseCode > 0 ? $"OSM {req.responseCode}" : req.error;
+                Debug.LogWarning($"[OsmOverpassClient] OSM v0.6 failed ({url}): {err}");
+                return (null, err);
+            }
         }
 
         private static string BuildOverpassQuery(double south, double west, double north, double east)
@@ -144,21 +187,18 @@ namespace BusGame.Map
                 req.uploadHandler = new UploadHandlerRaw(bodyRaw);
                 req.downloadHandler = new DownloadHandlerBuffer();
                 req.SetRequestHeader("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8");
-                req.SetRequestHeader("User-Agent", "CityBusOpenWorldUnity/1.0 (Android)");
+                req.SetRequestHeader("User-Agent", "CityBusOpenWorldUnity/1.2 (Android)");
                 req.timeout = 20;
 
                 var op = req.SendWebRequest();
-                while (!op.isDone)
-                {
-                    await Task.Yield();
-                }
+                while (!op.isDone) await Task.Yield();
 
                 if (req.result == UnityWebRequest.Result.Success)
                 {
                     string text = req.downloadHandler.text;
                     if (!string.IsNullOrEmpty(text) && text.Contains("\"elements\""))
                         return (text, string.Empty);
-                    return (null, "Bad JSON");
+                    return (null, "OP BadJSON");
                 }
 
                 string err = req.responseCode > 0 ? $"HTTP {req.responseCode}" : req.error;
@@ -169,6 +209,9 @@ namespace BusGame.Map
 
         public static MapTileData ParseOverpassJson(string json, TileCoord coord, double originLat, double originLon)
         {
+            if (string.IsNullOrEmpty(json)) return null;
+            if (json[0] == '\uFEFF') json = json.Substring(1);
+
             var root = SimpleJson.DeserializeObject(json);
             if (root == null || !root.TryGetValue("elements", out object elementsObj)) return null;
             if (!(elementsObj is List<object> elements)) return null;
@@ -183,9 +226,14 @@ namespace BusGame.Map
 
                 if (type == "node")
                 {
-                    long id = SimpleJson.AsLong(el["id"]);
-                    double lat = SimpleJson.AsDouble(el["lat"]);
-                    double lon = SimpleJson.AsDouble(el["lon"]);
+                    if (!el.TryGetValue("id", out object idObj) ||
+                        !el.TryGetValue("lat", out object latObj) ||
+                        !el.TryGetValue("lon", out object lonObj))
+                        continue;
+
+                    long id = SimpleJson.AsLong(idObj);
+                    double lat = SimpleJson.AsDouble(latObj);
+                    double lon = SimpleJson.AsDouble(lonObj);
                     bool isSignal = false;
                     if (el.TryGetValue("tags", out object tagsObj) && tagsObj is Dictionary<string, object> tags)
                     {
@@ -302,7 +350,7 @@ namespace BusGame.Map
                           (string.Equals(owObj?.ToString(), "yes", StringComparison.OrdinalIgnoreCase) ||
                            string.Equals(owObj?.ToString(), "true", StringComparison.OrdinalIgnoreCase));
 
-            float width = Mathf.Max(5.5f, lanes * 3.5f);
+            float width = Mathf.Max(6.5f, lanes * 3.6f);
             float speedLimit = ParseSpeedLimit(tags, hwType);
             string name = tags.TryGetValue("name", out object nObj) ? nObj as string : hwType;
 
@@ -364,17 +412,15 @@ namespace BusGame.Map
             }
             else
             {
-                // Deterministic variation based on wayId
-                height = 7f + (Math.Abs(wayId) % 5) * 3.2f;
+                height = 7.5f + (Math.Abs(wayId) % 6) * 3.4f;
             }
 
-            var footprint = ExtractClosedFootprintXZ(pts);
             return new OsmBuilding
             {
                 WayId = wayId,
                 HeightMeters = height,
                 ColorVariant = (int)(Math.Abs(wayId) % 4),
-                FootprintXZ = footprint
+                FootprintXZ = ExtractClosedFootprintXZ(pts)
             };
         }
 
@@ -424,10 +470,6 @@ namespace BusGame.Map
             return false;
         }
 
-        /// <summary>
-        /// Deterministic fallback city block generator used only when network/Overpass is unreachable.
-        /// Ensures roads always connect across neighboring 500m tiles.
-        /// </summary>
         public static MapTileData GenerateFallbackTile(TileCoord coord, float tileSizeMeters)
         {
             var tile = new MapTileData
@@ -439,11 +481,10 @@ namespace BusGame.Map
             float half = tileSizeMeters * 0.5f;
             float cx = coord.x * tileSizeMeters;
             float cz = coord.z * tileSizeMeters;
-            float step = tileSizeMeters / 3f; // 3x3 avenues per 500m tile
+            float step = tileSizeMeters / 3f;
 
             long idCounter = ((long)coord.x * 100000L) + coord.z * 1000L;
 
-            // North-South and East-West grid roads aligned at tile boundaries
             for (int i = -1; i <= 1; i++)
             {
                 float offset = i * step;
@@ -451,7 +492,6 @@ namespace BusGame.Map
                 string hw = i == 0 ? "primary" : "secondary";
                 float speed = i == 0 ? 60f : 40f;
 
-                // Vertical road
                 long vBase = Math.Abs(idCounter) * 100 + (i + 2) * 10;
                 tile.Roads.Add(new OsmRoad
                 {
@@ -470,7 +510,6 @@ namespace BusGame.Map
                     NodeIds = new List<long> { vBase + 1, vBase + 2, vBase + 3 }
                 });
 
-                // Horizontal road
                 long hBase = Math.Abs(idCounter) * 100 + (i + 6) * 10;
                 tile.Roads.Add(new OsmRoad
                 {
@@ -496,7 +535,6 @@ namespace BusGame.Map
                 WorldPos = new Vector3(cx, 0f, cz)
             });
 
-            // City blocks (buildings + a park)
             System.Random rng = new System.Random(coord.GetHashCode() ^ 0x5F3759DF);
             for (int bx = -1; bx <= 1; bx++)
             {

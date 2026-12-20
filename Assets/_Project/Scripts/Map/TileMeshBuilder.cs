@@ -20,6 +20,7 @@ namespace BusGame.Map
 
             BuildGroundMesh(root.transform, tile.Coord, elevation, tileSizeMeters, materials.GroundMaterial);
             BuildRoadsMesh(root.transform, tile.Roads, elevationService, tileSizeMeters, materials.RoadMaterial, materials.SidewalkMaterial);
+            BuildStreetFurniture(root.transform, tile.Roads, elevationService, tileSizeMeters, materials);
             BuildAreasMesh(root.transform, tile.Areas, elevationService, tileSizeMeters, materials);
             BuildBuildingsBatched(root.transform, tile.Buildings, elevationService, tileSizeMeters, materials);
 
@@ -229,7 +230,85 @@ namespace BusGame.Map
                 BuildBatchedTrees(parent, treePositions, mats);
         }
 
-        private static void BuildBatchedTrees(Transform parent, List<Vector3> positions, MapMaterialLibrary mats)
+        private static void BuildStreetFurniture(
+            Transform parent,
+            List<OsmRoad> roads,
+            ElevationService elev,
+            float tileSize,
+            MapMaterialLibrary mats)
+        {
+            if (roads == null || roads.Count == 0) return;
+
+            var poleVerts = new List<Vector3>();
+            var poleUvs = new List<Vector2>();
+            var poleTris = new List<int>();
+
+            var lampVerts = new List<Vector3>();
+            var lampUvs = new List<Vector2>();
+            var lampTris = new List<int>();
+
+            var roadsideTrees = new List<Vector3>();
+
+            for (int r = 0; r < roads.Count; r++)
+            {
+                OsmRoad road = roads[r];
+                if (road.Points.Count < 2 || road.WidthMeters < 6.5f) continue;
+
+                float sideOffset = road.WidthMeters * 0.5f + 1.35f;
+                float distAccum = 0f;
+                float nextLamp = 14f;
+                float nextTree = 30f;
+
+                for (int i = 0; i < road.Points.Count - 1; i++)
+                {
+                    Vector3 a = road.Points[i];
+                    Vector3 b = road.Points[i + 1];
+                    Vector3 seg = b - a;
+                    seg.y = 0f;
+                    float segLen = seg.magnitude;
+                    if (segLen < 4f) continue;
+
+                    Vector3 dir = seg / segLen;
+                    Vector3 right = new Vector3(dir.z, 0f, -dir.x);
+
+                    while (nextLamp < distAccum + segLen)
+                    {
+                        float t = (nextLamp - distAccum) / segLen;
+                        Vector3 p = Vector3.Lerp(a, b, t);
+                        float y = elev.SampleHeight(p.x, p.z, tileSize);
+                        Vector3 poleBase = new Vector3(p.x, y, p.z) + right * sideOffset;
+                        AddBox(poleVerts, poleUvs, poleTris, poleBase + new Vector3(0f, 3.2f, 0f), new Vector3(0.20f, 6.4f, 0.20f));
+                        Vector3 armCenter = poleBase + new Vector3(0f, 6.3f, 0f) - right * 0.9f;
+                        AddBox(poleVerts, poleUvs, poleTris, armCenter, new Vector3(1.8f, 0.16f, 0.20f));
+                        AddBox(lampVerts, lampUvs, lampTris, armCenter - right * 0.65f + new Vector3(0f, -0.14f, 0f), new Vector3(0.65f, 0.16f, 0.34f));
+                        nextLamp += 38f;
+                    }
+
+                    if (road.WidthMeters >= 8f)
+                    {
+                        while (nextTree < distAccum + segLen)
+                        {
+                            float t = (nextTree - distAccum) / segLen;
+                            Vector3 p = Vector3.Lerp(a, b, t);
+                            float y = elev.SampleHeight(p.x, p.z, tileSize);
+                            roadsideTrees.Add(new Vector3(p.x, y, p.z) - right * (sideOffset + 0.9f));
+                            nextTree += 46f;
+                        }
+                    }
+
+                    distAccum += segLen;
+                }
+            }
+
+            if (poleVerts.Count > 0)
+                CreateBatchedMeshObject(parent, "StreetLightPoles", poleVerts, poleUvs, poleTris, mats.StreetPoleMaterial, addCollider: false);
+            if (lampVerts.Count > 0)
+                CreateBatchedMeshObject(parent, "StreetLightLamps", lampVerts, lampUvs, lampTris, mats.StreetLampMaterial, addCollider: false);
+            if (roadsideTrees.Count > 0)
+                BuildBatchedTrees(parent, roadsideTrees, mats, "Roadside");
+        }
+
+        private static void BuildBatchedTrees(Transform parent, List<Vector3> positions, MapMaterialLibrary mats, string prefix = "Park")
         {
             var trunkVerts = new List<Vector3>();
             var trunkUvs = new List<Vector2>();
@@ -242,12 +321,14 @@ namespace BusGame.Map
             for (int i = 0; i < positions.Count; i++)
             {
                 Vector3 p = positions[i];
-                AddBox(trunkVerts, trunkUvs, trunkTris, p + new Vector3(0f, 1.4f, 0f), new Vector3(0.45f, 2.8f, 0.45f));
-                AddBox(crownVerts, crownUvs, crownTris, p + new Vector3(0f, 4.1f, 0f), new Vector3(2.8f, 3.0f, 2.8f));
+                AddBox(trunkVerts, trunkUvs, trunkTris, p + new Vector3(0f, 1.55f, 0f), new Vector3(0.46f, 3.1f, 0.46f));
+                // Two-tier fuller leafy canopy
+                AddBox(crownVerts, crownUvs, crownTris, p + new Vector3(0f, 3.85f, 0f), new Vector3(3.4f, 2.2f, 3.4f));
+                AddBox(crownVerts, crownUvs, crownTris, p + new Vector3(0f, 5.35f, 0f), new Vector3(2.2f, 1.6f, 2.2f));
             }
 
-            CreateBatchedMeshObject(parent, "ParkTreeTrunks", trunkVerts, trunkUvs, trunkTris, mats.TreeTrunkMaterial, addCollider: false);
-            CreateBatchedMeshObject(parent, "ParkTreeFoliage", crownVerts, crownUvs, crownTris, mats.TreeFoliageMaterial, addCollider: false);
+            CreateBatchedMeshObject(parent, $"{prefix}TreeTrunks", trunkVerts, trunkUvs, trunkTris, mats.TreeTrunkMaterial, addCollider: false);
+            CreateBatchedMeshObject(parent, $"{prefix}TreeFoliage", crownVerts, crownUvs, crownTris, mats.TreeFoliageMaterial, addCollider: false);
         }
 
         private static void BuildBuildingsBatched(

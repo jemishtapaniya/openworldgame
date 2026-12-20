@@ -26,6 +26,7 @@ namespace BusGame.Core
         private EnvironmentManager _environmentManager;
         private RuntimeUiBuilder _uiBuilder;
         private NativeLocationSelectUI _nativeLocationUi;
+        private NativeLoadingScreenUI _loadingScreenUi;
         private NativeHudControlsUI _nativeHudUi;
         private GameObject _safetyFloor;
         private bool _waitingForFirstTile;
@@ -100,6 +101,8 @@ namespace BusGame.Core
                 _uiBuilder.BuildAll(_stateManager, _busRig.Controller, _busRig.Input, _busRig.LightsAndDoors, _mapManager, _originShifter);
                 _nativeLocationUi = CreateChildManager<NativeLocationSelectUI>("NativeLocationSelectUI");
                 _nativeLocationUi.Initialize(_stateManager);
+                _loadingScreenUi = CreateChildManager<NativeLoadingScreenUI>("NativeLoadingScreenUI");
+                _loadingScreenUi.Initialize(_stateManager);
                 _nativeHudUi = CreateChildManager<NativeHudControlsUI>("NativeHudControlsUI");
                 _nativeHudUi.Initialize(_stateManager, _busRig.Controller, _busRig.Input, _busRig.LightsAndDoors, _cameraController, _mapManager);
                 _mapManager.OnTileLoaded += HandleFirstTileLoaded;
@@ -212,7 +215,7 @@ namespace BusGame.Core
             if (r != null) r.enabled = false; // Collision only; streamed terrain/roads render above it
         }
 
-        private void HandleFirstTileLoaded(LoadedMapTile tile)
+        private async void HandleFirstTileLoaded(LoadedMapTile tile)
         {
             if (tile == null) return;
             string status;
@@ -232,6 +235,7 @@ namespace BusGame.Core
             if (!_waitingForFirstTile) return;
             _waitingForFirstTile = false;
 
+            _loadingScreenUi?.SetProgress(0.95f, "Placing bus & starting engine...");
             if (_safetyFloor != null)
             {
                 _safetyFloor.SetActive(false); // Real streamed terrain & roads now have MeshColliders
@@ -240,6 +244,13 @@ namespace BusGame.Core
             SnapBusToNearestRoad((float)_pendingHeadingY);
             _busRig.Controller.SetFrozen(false);
             _cameraController.SnapBehindTarget();
+            _loadingScreenUi?.SetProgress(1f, "Ready!");
+
+            await Task.Delay(350);
+            if (this != null && _stateManager.CurrentState == GameState.Loading)
+            {
+                _stateManager.SetState(GameState.Playing);
+            }
         }
 
         private async void StartWorldAt(double lat, double lon, float headingY)
@@ -254,23 +265,28 @@ namespace BusGame.Core
                 _waitingForFirstTile = true;
                 _pendingHeadingY = headingY;
 
+                // Show dedicated full-screen loading page until the center tile is ready
+                _loadingScreenUi?.BeginLoading(lat, lon);
+                _stateManager.SetState(GameState.Loading);
+
                 // Freeze physics while map tile downloads so bus NEVER falls into the void!
                 _busRig.Controller.SetFrozen(true);
                 _busRig.Controller.ResetPhysicsAt(new Vector3(0f, 0.8f, 0f), Quaternion.Euler(0f, headingY, 0f));
                 _cameraController.SnapBehindTarget();
 
-                _nativeHudUi?.SetWorldLoading(true, "Loading...");
+                _nativeHudUi?.SetWorldLoading(false, "Loading...");
                 _mapManager.Initialize(lat, lon, _busRig.Root.transform, _originShifter);
-                _stateManager.SetState(GameState.Playing);
 
-                // Safety timeout: if tile download takes longer than 12s, unfreeze on safety floor
-                await Task.Delay(12000);
+                // Safety timeout: if network takes longer than 16s, enter world cleanly on fallback floor
+                await Task.Delay(16000);
                 if (this != null && _waitingForFirstTile)
                 {
                     _waitingForFirstTile = false;
                     _nativeHudUi?.SetWorldLoading(false, "Offline");
                     _busRig.Controller.SetFrozen(false);
                     _cameraController.SnapBehindTarget();
+                    if (_stateManager.CurrentState == GameState.Loading)
+                        _stateManager.SetState(GameState.Playing);
                 }
             }
             catch (System.Exception ex)

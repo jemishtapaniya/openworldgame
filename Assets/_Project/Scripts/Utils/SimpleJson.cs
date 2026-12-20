@@ -16,6 +16,8 @@ namespace BusGame.Utils
         public static object Deserialize(string json)
         {
             if (string.IsNullOrEmpty(json)) return null;
+            // Strip leading UTF-8 BOM if present
+            if (json[0] == '\uFEFF') json = json.Substring(1);
             return Parser.Parse(json);
         }
 
