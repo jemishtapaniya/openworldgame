@@ -40,6 +40,7 @@ namespace BusGame.Map
         public float TileSizeMeters => tileSizeMeters;
         public MapMaterialLibrary Materials => _materials;
         public ElevationService Elevation => _elevation;
+        public string LastOsmError => _overpass != null ? _overpass.LastErrorMessage : string.Empty;
         public IReadOnlyDictionary<TileCoord, LoadedMapTile> LoadedTiles => _loadedTiles;
 
         public event Action<LoadedMapTile> OnTileLoaded;

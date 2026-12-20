@@ -215,7 +215,18 @@ namespace BusGame.Core
         private void HandleFirstTileLoaded(LoadedMapTile tile)
         {
             if (tile == null) return;
-            string status = tile.Data != null && tile.Data.IsFallbackSynthetic ? "Offline Grid" : "OSM Live";
+            string status;
+            if (tile.Data != null && tile.Data.IsFallbackSynthetic)
+            {
+                string reason = _mapManager != null ? _mapManager.LastOsmError : string.Empty;
+                status = string.IsNullOrEmpty(reason) ? "Offline Grid" : $"Offline: {reason}";
+            }
+            else
+            {
+                int rCount = tile.Data != null ? tile.Data.Roads.Count : 0;
+                int bCount = tile.Data != null ? tile.Data.Buildings.Count : 0;
+                status = $"OSM Live ({rCount}R/{bCount}B)";
+            }
             _nativeHudUi?.SetWorldLoading(false, status);
 
             if (!_waitingForFirstTile) return;

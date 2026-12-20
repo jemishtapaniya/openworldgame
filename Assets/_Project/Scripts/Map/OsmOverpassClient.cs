@@ -1,9 +1,9 @@
 using System;
-using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 using BusGame.Utils;
 using UnityEngine;
@@ -13,21 +13,27 @@ namespace BusGame.Map
 {
     /// <summary>
     /// Downloads and parses OpenStreetMap features (roads, buildings, water, parks, traffic signals)
-    /// for a 500m map tile via Overpass API, with disk JSON caching and offline synthetic fallback.
+    /// for a 500m map tile via Overpass API, with strict 1-at-a-time request serialization,
+    /// multiple mirror fallback, disk JSON caching, and offline synthetic fallback.
     /// </summary>
     public class OsmOverpassClient
     {
         private static readonly string[] OverpassEndpoints =
         {
             "https://overpass-api.de/api/interpreter",
+            "https://overpass.private.coffee/api/interpreter",
+            "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
             "https://overpass.kumi.systems/api/interpreter"
         };
 
         private static readonly Regex DigitsRegex = new Regex(@"\d+", RegexOptions.Compiled);
+        private static readonly SemaphoreSlim RequestGate = new SemaphoreSlim(1, 1);
 
         private readonly MapCacheStorage _cache;
         private float _lastNetworkRequestTime = -10f;
-        private const float MinRequestIntervalSeconds = 0.65f;
+        private const float MinRequestIntervalSeconds = 0.85f;
+
+        public string LastErrorMessage { get; private set; } = string.Empty;
 
         public OsmOverpassClient(MapCacheStorage cache)
         {
@@ -41,45 +47,64 @@ namespace BusGame.Map
             double originLon,
             bool allowNetwork = true)
         {
-            double tileCenterLat, tileCenterLon;
-            Vector3 tileCenterWorld = new Vector3(coord.x * tileSizeMeters, 0f, coord.z * tileSizeMeters);
-            (tileCenterLat, tileCenterLon) = GeoUtils.WorldToLatLon(tileCenterWorld, originLat, originLon);
-
-            // 1. Check disk cache first
+            // 1. Check disk cache first (only accept valid non-empty JSON)
             if (_cache.TryLoadOsmJson(originLat, originLon, coord, out string cachedJson))
             {
                 MapTileData parsed = ParseOverpassJson(cachedJson, coord, originLat, originLon);
-                if (parsed != null) return parsed;
+                if (parsed != null && (parsed.Roads.Count > 0 || parsed.Buildings.Count > 0))
+                    return parsed;
             }
 
-            // 2. Query Overpass API
+            // 2. Query Overpass API (strictly serialized so 9 tiles never cause HTTP 429)
             if (allowNetwork)
             {
-                Vector3 swWorld = new Vector3((coord.x - 0.52f) * tileSizeMeters, 0f, (coord.z - 0.52f) * tileSizeMeters);
-                Vector3 neWorld = new Vector3((coord.x + 0.52f) * tileSizeMeters, 0f, (coord.z + 0.52f) * tileSizeMeters);
-                (double south, double west) = GeoUtils.WorldToLatLon(swWorld, originLat, originLon);
-                (double north, double east) = GeoUtils.WorldToLatLon(neWorld, originLat, originLon);
-
-                string query = BuildOverpassQuery(south, west, north, east);
-
-                for (int attempt = 0; attempt < OverpassEndpoints.Length; attempt++)
+                await RequestGate.WaitAsync();
+                try
                 {
-                    await WaitRateLimitAsync();
-                    string responseJson = await PostOverpassAsync(OverpassEndpoints[attempt], query);
-                    if (!string.IsNullOrEmpty(responseJson))
+                    // Re-check cache in case it finished while queued
+                    if (_cache.TryLoadOsmJson(originLat, originLon, coord, out string lateCached))
                     {
-                        MapTileData parsed = ParseOverpassJson(responseJson, coord, originLat, originLon);
-                        if (parsed != null)
+                        MapTileData lateParsed = ParseOverpassJson(lateCached, coord, originLat, originLon);
+                        if (lateParsed != null && (lateParsed.Roads.Count > 0 || lateParsed.Buildings.Count > 0))
+                            return lateParsed;
+                    }
+
+                    Vector3 swWorld = new Vector3((coord.x - 0.52f) * tileSizeMeters, 0f, (coord.z - 0.52f) * tileSizeMeters);
+                    Vector3 neWorld = new Vector3((coord.x + 0.52f) * tileSizeMeters, 0f, (coord.z + 0.52f) * tileSizeMeters);
+                    (double south, double west) = GeoUtils.WorldToLatLon(swWorld, originLat, originLon);
+                    (double north, double east) = GeoUtils.WorldToLatLon(neWorld, originLat, originLon);
+
+                    string query = BuildOverpassQuery(south, west, north, east);
+
+                    for (int attempt = 0; attempt < OverpassEndpoints.Length; attempt++)
+                    {
+                        await WaitRateLimitAsync();
+                        var (responseJson, err) = await PostOverpassAsync(OverpassEndpoints[attempt], query);
+                        if (!string.IsNullOrEmpty(responseJson))
                         {
-                            _cache.SaveOsmJson(originLat, originLon, coord, responseJson);
-                            return parsed;
+                            MapTileData parsed = ParseOverpassJson(responseJson, coord, originLat, originLon);
+                            if (parsed != null)
+                            {
+                                _cache.SaveOsmJson(originLat, originLon, coord, responseJson);
+                                LastErrorMessage = string.Empty;
+                                return parsed;
+                            }
+                            LastErrorMessage = "Parse err";
+                        }
+                        else
+                        {
+                            LastErrorMessage = err;
                         }
                     }
+                }
+                finally
+                {
+                    RequestGate.Release();
                 }
             }
 
             // 3. Offline / Rate-limit fallback: deterministic city grid so driving is never blocked
-            Debug.LogWarning($"[OsmOverpassClient] Using procedural fallback tile for {coord} (offline or Overpass unavailable).");
+            Debug.LogWarning($"[OsmOverpassClient] Using procedural fallback tile for {coord} ({LastErrorMessage}).");
             return GenerateFallbackTile(coord, tileSizeMeters);
         }
 
@@ -98,8 +123,8 @@ namespace BusGame.Map
         {
             return string.Format(
                 CultureInfo.InvariantCulture,
-                "[out:json][timeout:25];(" +
-                "way[\"highway\"]({0:F6},{1:F6},{2:F6},{3:F6});" +
+                "[out:json][timeout:18];(" +
+                "way[\"highway\"~\"motorway|motorway_link|trunk|trunk_link|primary|primary_link|secondary|secondary_link|tertiary|tertiary_link|residential|unclassified|living_street|service|road\"]({0:F6},{1:F6},{2:F6},{3:F6});" +
                 "way[\"building\"]({0:F6},{1:F6},{2:F6},{3:F6});" +
                 "way[\"natural\"=\"water\"]({0:F6},{1:F6},{2:F6},{3:F6});" +
                 "way[\"waterway\"=\"riverbank\"]({0:F6},{1:F6},{2:F6},{3:F6});" +
@@ -110,15 +135,18 @@ namespace BusGame.Map
                 south, west, north, east);
         }
 
-        private static async Task<string> PostOverpassAsync(string url, string query)
+        private static async Task<(string json, string error)> PostOverpassAsync(string url, string query)
         {
-            WWWForm form = new WWWForm();
-            form.AddField("data", query);
+            byte[] bodyRaw = Encoding.UTF8.GetBytes("data=" + UnityWebRequest.EscapeURL(query));
 
-            using (UnityWebRequest req = UnityWebRequest.Post(url, form))
+            using (UnityWebRequest req = new UnityWebRequest(url, "POST"))
             {
-                req.timeout = 22;
-                req.SetRequestHeader("User-Agent", "CityBusOpenWorldUnity/1.0");
+                req.uploadHandler = new UploadHandlerRaw(bodyRaw);
+                req.downloadHandler = new DownloadHandlerBuffer();
+                req.SetRequestHeader("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8");
+                req.SetRequestHeader("User-Agent", "CityBusOpenWorldUnity/1.0 (Android)");
+                req.timeout = 20;
+
                 var op = req.SendWebRequest();
                 while (!op.isDone)
                 {
@@ -127,11 +155,15 @@ namespace BusGame.Map
 
                 if (req.result == UnityWebRequest.Result.Success)
                 {
-                    return req.downloadHandler.text;
+                    string text = req.downloadHandler.text;
+                    if (!string.IsNullOrEmpty(text) && text.Contains("\"elements\""))
+                        return (text, string.Empty);
+                    return (null, "Bad JSON");
                 }
 
-                Debug.LogWarning($"[OsmOverpassClient] Overpass request failed ({url}): {req.error}");
-                return null;
+                string err = req.responseCode > 0 ? $"HTTP {req.responseCode}" : req.error;
+                Debug.LogWarning($"[OsmOverpassClient] Overpass request failed ({url}): {err}");
+                return (null, err);
             }
         }
 
