@@ -104,7 +104,8 @@ namespace BusGame.UI
             CreateLabel(card, "CITY BUS OPEN WORLD", 26, TextAnchor.MiddleCenter, new Vector2(0, 145), new Vector2(440, 42), FontStyle.Bold);
             CreateLabel(card, "Passwordless Email Sign-In", 15, TextAnchor.MiddleCenter, new Vector2(0, 112), new Vector2(440, 26), color: new Color(0.72f, 0.78f, 0.88f));
 
-            _emailInput = CreateInputField(card, "Enter email address...", new Vector2(0, 52), new Vector2(380, 44));
+            _emailInput = CreateInputField(card, "Enter email address...", new Vector2(0, 52), new Vector2(380, 44),
+                InputField.ContentType.EmailAddress, TouchScreenKeyboardType.EmailAddress);
             Button sendBtn = CreateButton(card, "Send Verification Code", new Vector2(0, -2), new Vector2(380, 42), new Color(0.16f, 0.48f, 0.82f));
 
             _otpGroup = new GameObject("OtpGroup");
@@ -113,7 +114,8 @@ namespace BusGame.UI
             otpRect.sizeDelta = new Vector2(400, 120);
             otpRect.anchoredPosition = new Vector2(0, -82);
 
-            _otpInput = CreateInputField(otpRect, "6-digit OTP code", new Vector2(-75, 16), new Vector2(220, 42));
+            _otpInput = CreateInputField(otpRect, "6-digit OTP code", new Vector2(-75, 16), new Vector2(220, 42),
+                InputField.ContentType.IntegerNumber, TouchScreenKeyboardType.NumberPad);
             Button verifyBtn = CreateButton(otpRect, "Verify & Enter", new Vector2(115, 16), new Vector2(140, 42), new Color(0.18f, 0.65f, 0.36f));
             _otpGroup.SetActive(false);
 
@@ -187,11 +189,13 @@ namespace BusGame.UI
             }
 
             CreateLabel(card, "Latitude:", 14, TextAnchor.MiddleRight, new Vector2(-210, -52), new Vector2(90, 34));
-            _latInput = CreateInputField(card, "28.6139", new Vector2(-80, -52), new Vector2(150, 38));
+            _latInput = CreateInputField(card, "28.6139", new Vector2(-80, -52), new Vector2(150, 38),
+                InputField.ContentType.DecimalNumber, TouchScreenKeyboardType.NumbersAndPunctuation);
             _latInput.text = GameSettings.Current.defaultLat.ToString("F4", CultureInfo.InvariantCulture);
 
             CreateLabel(card, "Longitude:", 14, TextAnchor.MiddleRight, new Vector2(55, -52), new Vector2(95, 34));
-            _lonInput = CreateInputField(card, "77.2090", new Vector2(190, -52), new Vector2(150, 38));
+            _lonInput = CreateInputField(card, "77.2090", new Vector2(190, -52), new Vector2(150, 38),
+                InputField.ContentType.DecimalNumber, TouchScreenKeyboardType.NumbersAndPunctuation);
             _lonInput.text = GameSettings.Current.defaultLon.ToString("F4", CultureInfo.InvariantCulture);
 
             Button driveBtn = CreateButton(card, "START FREE ROAM", new Vector2(0, -120), new Vector2(320, 48), new Color(0.88f, 0.52f, 0.10f));
@@ -497,6 +501,7 @@ namespace BusGame.UI
             t.alignment = align;
             t.fontStyle = style;
             t.color = color ?? Color.white;
+            t.raycastTarget = false;
             return t;
         }
 
@@ -517,22 +522,49 @@ namespace BusGame.UI
             return btn;
         }
 
-        private InputField CreateInputField(Transform parent, string placeholder, Vector2 pos, Vector2 size)
+        private InputField CreateInputField(
+            Transform parent,
+            string placeholder,
+            Vector2 pos,
+            Vector2 size,
+            InputField.ContentType contentType = InputField.ContentType.Standard,
+            TouchScreenKeyboardType keyboardType = TouchScreenKeyboardType.Default)
         {
             GameObject go = new GameObject("InputField");
             go.transform.SetParent(parent, false);
             RectTransform rt = go.AddComponent<RectTransform>();
             rt.anchoredPosition = pos;
             rt.sizeDelta = size;
-            go.AddComponent<Image>().color = new Color(0.18f, 0.21f, 0.28f);
+            Image bg = go.AddComponent<Image>();
+            bg.color = new Color(0.18f, 0.21f, 0.28f);
+            bg.raycastTarget = true;
 
-            Text ph = CreateLabel(rt, placeholder, 14, TextAnchor.MiddleLeft, new Vector2(8, 0), size - new Vector2(16, 8), FontStyle.Italic, new Color(0.6f, 0.65f, 0.72f));
-            Text txt = CreateLabel(rt, "", 15, TextAnchor.MiddleLeft, new Vector2(8, 0), size - new Vector2(16, 8));
+            Text ph = CreateLabel(rt, placeholder, 14, TextAnchor.MiddleLeft, Vector2.zero, size - new Vector2(16, 8), FontStyle.Italic, new Color(0.6f, 0.65f, 0.72f));
+            ph.raycastTarget = false;
+
+            Text txt = CreateLabel(rt, "", 15, TextAnchor.MiddleLeft, Vector2.zero, size - new Vector2(16, 8));
             txt.supportRichText = false;
+            txt.raycastTarget = false;
 
             InputField field = go.AddComponent<InputField>();
+            field.targetGraphic = bg;
             field.textComponent = txt;
             field.placeholder = ph;
+            field.contentType = contentType;
+            field.keyboardType = keyboardType;
+            field.shouldHideMobileInput = false;
+            field.interactable = true;
+
+            // Ensure Android touch reliably activates the InputField and opens the soft keyboard
+            EventTrigger trigger = go.AddComponent<EventTrigger>();
+            var clickEntry = new EventTrigger.Entry { eventID = EventTriggerType.PointerClick };
+            clickEntry.callback.AddListener(_ =>
+            {
+                field.Select();
+                field.ActivateInputField();
+            });
+            trigger.triggers.Add(clickEntry);
+
             return field;
         }
 
