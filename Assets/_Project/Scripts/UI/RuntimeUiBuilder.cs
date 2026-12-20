@@ -69,8 +69,12 @@ namespace BusGame.UI
             CanvasScaler scaler = canvasGo.AddComponent<CanvasScaler>();
             scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
             scaler.referenceResolution = new Vector2(1280f, 720f);
+            scaler.screenMatchMode = CanvasScaler.ScreenMatchMode.MatchWidthOrHeight;
             scaler.matchWidthOrHeight = 0.5f;
-            canvasGo.AddComponent<GraphicRaycaster>();
+
+            GraphicRaycaster raycaster = canvasGo.AddComponent<GraphicRaycaster>();
+            raycaster.blockingObjects = GraphicRaycaster.BlockingObjects.None;
+            raycaster.ignoreReversedGraphics = true;
 
             BuildHudPanel(bus, input, lights, map, shifter, stateManager);
             BuildLoginPanel(stateManager);
@@ -423,11 +427,21 @@ namespace BusGame.UI
 
         private static void EnsureEventSystem()
         {
-            if (UnityCompat.FindFirstObject<EventSystem>() == null)
+            EventSystem es = UnityCompat.FindFirstObject<EventSystem>();
+            if (es == null)
             {
-                GameObject es = new GameObject("EventSystem");
-                es.AddComponent<EventSystem>();
-                es.AddComponent<StandaloneInputModule>();
+                GameObject esGo = new GameObject("EventSystem");
+                es = esGo.AddComponent<EventSystem>();
+            }
+
+            // Replace StandaloneInputModule with TouchSafeInputModule so Android touches
+            // never fail on missing InputManager axes in headless CI builds.
+            var oldStandalone = es.GetComponent<StandaloneInputModule>();
+            if (oldStandalone != null) Destroy(oldStandalone);
+
+            if (es.GetComponent<TouchSafeInputModule>() == null)
+            {
+                es.gameObject.AddComponent<TouchSafeInputModule>();
             }
         }
 

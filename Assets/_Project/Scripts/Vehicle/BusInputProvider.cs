@@ -55,8 +55,17 @@ namespace BusGame.Vehicle
 
         private void Update()
         {
-            float keySteer = Input.GetAxis("Horizontal");
-            float keyVert = Input.GetAxis("Vertical");
+            float keySteer = 0f;
+            float keyVert = 0f;
+            try
+            {
+                keySteer = Input.GetAxis("Horizontal");
+                keyVert = Input.GetAxis("Vertical");
+            }
+            catch
+            {
+                // Headless CI builds may not define legacy InputManager axes; touch controls continue working.
+            }
 
             float keyThrottle = Mathf.Max(0f, keyVert);
             float keyBrake = Mathf.Max(0f, -keyVert);
