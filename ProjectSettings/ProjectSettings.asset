@@ -48,3 +48,4 @@ PlayerSettings:
   gpuSkinning: 1
   graphicsJobs: 1
   colorSpace: 1
+  activeInputHandler: 0

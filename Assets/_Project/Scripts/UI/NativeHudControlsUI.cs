@@ -509,14 +509,12 @@ namespace BusGame.UI
 
         private bool HoldInvisible(Rect r)
         {
-            // NEVER call GUI.RepeatButton (stripped/throws on this Unity Android IL2CPP build, stopping all controls after H1 from drawing!).
-            // Use pure GUI.Button + Event.current pointer tracking instead.
+            // Pure GUI.Button + Event.current pointer tracking (no GUI.RepeatButton, no Input.GetMouseButton inside OnGUI).
             bool pressed = GUI.Button(r, GUIContent.none, _invisibleBtnStyle);
             Event e = Event.current;
             if (e != null && r.Contains(e.mousePosition))
             {
-                if (e.type == EventType.MouseDown || e.type == EventType.MouseDrag ||
-                    (Input.GetMouseButton(0) && e.type == EventType.Repaint))
+                if (e.type == EventType.MouseDown || e.type == EventType.MouseDrag)
                 {
                     pressed = true;
                 }

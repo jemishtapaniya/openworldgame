@@ -149,14 +149,20 @@ namespace BusGame.Vehicle
         {
             if (_brakeOn == active) return;
             _brakeOn = active;
-            SetEmissive(brakeLightMeshes, active, new Color(1f, 0.08f, 0.05f) * 3.0f);
+            SetEmissive(brakeLightMeshes, active,
+                onBase: new Color(1f, 0.08f, 0.06f),
+                offBase: new Color(0.45f, 0.05f, 0.05f),
+                emission: new Color(1f, 0.08f, 0.04f) * 3.8f);
         }
 
         public void SetReverseLights(bool active)
         {
             if (_reverseOn == active) return;
             _reverseOn = active;
-            SetEmissive(reverseLightMeshes, active, new Color(1f, 1f, 0.92f) * 2.2f);
+            SetEmissive(reverseLightMeshes, active,
+                onBase: new Color(1f, 1f, 0.96f),
+                offBase: new Color(0.58f, 0.58f, 0.56f),
+                emission: new Color(1f, 1f, 0.92f) * 3.0f);
         }
 
         private void ResetBlink()
@@ -203,27 +209,37 @@ namespace BusGame.Vehicle
         {
             bool leftOn = _blinkPhase && (_indicatorState == IndicatorState.Left || _indicatorState == IndicatorState.Hazard);
             bool rightOn = _blinkPhase && (_indicatorState == IndicatorState.Right || _indicatorState == IndicatorState.Hazard);
-            Color amber = new Color(1f, 0.55f, 0.05f) * 3.0f;
+            Color amberEmit = new Color(1f, 0.55f, 0.02f) * 4.5f;
+            Color amberOnBase = new Color(1f, 0.68f, 0.05f);
+            Color amberOffBase = new Color(0.55f, 0.30f, 0.04f);
 
-            SetEmissive(leftIndicatorMeshes, leftOn, amber);
-            SetEmissive(rightIndicatorMeshes, rightOn, amber);
+            SetEmissive(leftIndicatorMeshes, leftOn, amberOnBase, amberOffBase, amberEmit);
+            SetEmissive(rightIndicatorMeshes, rightOn, amberOnBase, amberOffBase, amberEmit);
         }
 
         private static void SetEmissive(Renderer[] renderers, bool on, Color emission)
+        {
+            SetEmissive(renderers, on, on ? Color.white : new Color(0.6f, 0.6f, 0.6f), new Color(0.5f, 0.5f, 0.5f), emission);
+        }
+
+        private static void SetEmissive(Renderer[] renderers, bool on, Color onBase, Color offBase, Color emission)
         {
             if (renderers == null) return;
             for (int i = 0; i < renderers.Length; i++)
             {
                 if (renderers[i] == null) continue;
                 Material mat = renderers[i].material;
+                Color baseCol = on ? onBase : offBase;
+                if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", baseCol);
+                mat.color = baseCol;
                 if (on)
                 {
                     mat.EnableKeyword("_EMISSION");
-                    mat.SetColor("_EmissionColor", emission);
+                    if (mat.HasProperty("_EmissionColor")) mat.SetColor("_EmissionColor", emission);
                 }
                 else
                 {
-                    mat.SetColor("_EmissionColor", Color.black);
+                    if (mat.HasProperty("_EmissionColor")) mat.SetColor("_EmissionColor", Color.black);
                 }
             }
         }

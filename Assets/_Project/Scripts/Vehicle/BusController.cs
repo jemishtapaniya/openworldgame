@@ -42,7 +42,7 @@ namespace BusGame.Vehicle
         [SerializeField] private float peakEngineTorqueNm = 1250f;
         [SerializeField] private float finalDriveRatio = 4.63f;
         [SerializeField] private float[] forwardGearRatios = { 3.49f, 1.86f, 1.41f, 1.00f, 0.75f, 0.62f };
-        [SerializeField] private float reverseGearRatio = 3.95f;
+        [SerializeField] private float reverseGearRatio = 4.60f;
         [SerializeField] private AnimationCurve engineTorqueCurve = new AnimationCurve(
             new Keyframe(0f, 0.45f),
             new Keyframe(0.35f, 0.85f),
@@ -266,6 +266,23 @@ namespace BusGame.Vehicle
             frontRightCollider.brakeTorque = frontBrake;
             rearLeftCollider.brakeTorque = rearBrake;
             rearRightCollider.brakeTorque = rearBrake;
+
+            // Clean full stop when braking at very low speed (eliminates 2-3 km/h WheelCollider creep)
+            if ((brakeIn > 0.08f || handbrake) && SpeedKmh < 3.8f && throttleIn < 0.05f)
+            {
+                Vector3 damped = Vector3.MoveTowards(vel, new Vector3(0f, vel.y, 0f), Time.fixedDeltaTime * 8.5f);
+                UnityCompat.SetVelocity(_rb, damped);
+                if (damped.x * damped.x + damped.z * damped.z < 0.04f)
+                {
+                    _rb.angularVelocity = new Vector3(0f, _rb.angularVelocity.y * 0.5f, 0f);
+                }
+            }
+
+            // Crisp reverse launch: release tiny forward creep when player taps Reverse + Gas
+            if (_driveMode == DriveMode.Reverse && throttleIn > 0.1f && SignedForwardSpeedMps > 0.1f && SignedForwardSpeedMps < 1.5f)
+            {
+                UnityCompat.SetVelocity(_rb, new Vector3(0f, vel.y, 0f));
+            }
 
             // 5. Aerodynamic drag + subtle downforce
             if (SpeedMps > 0.5f)

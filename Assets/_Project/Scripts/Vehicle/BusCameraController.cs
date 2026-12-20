@@ -36,6 +36,9 @@ namespace BusGame.Vehicle
 
         private float _cabinYaw;
         private float _cabinPitch;
+        private float _chaseYawOffset;
+        private float _chasePitchOffset;
+        private float _chaseIdleTimer;
         private float _freeYaw = 25f;
         private float _freePitch = 18f;
 
@@ -112,29 +115,38 @@ namespace BusGame.Vehicle
 
         private void HandleLookInput()
         {
-            if (_mode == BusCameraMode.ChaseView) return;
+            // Ignore touches in the lower HUD pedal/steering zone and right-side button zone
+            bool didDrag = false;
 
-            // Touch drag (only when not interacting with UI controls)
             if (Input.touchCount == 1)
             {
                 Touch t = Input.GetTouch(0);
-                if (t.phase == TouchPhase.Moved && (EventSystem.current == null || !EventSystem.current.IsPointerOverGameObject(t.fingerId)))
+                float nx = t.position.x / Mathf.Max(1f, Screen.width);
+                float ny = t.position.y / Mathf.Max(1f, Screen.height);
+                bool inSafeLookZone = (ny > 0.34f && ny < 0.88f && nx > 0.18f && nx < 0.80f);
+                if (t.phase == TouchPhase.Moved && inSafeLookZone)
                 {
-                    ApplyLookDelta(t.deltaPosition.x * 0.25f, t.deltaPosition.y * 0.20f);
+                    ApplyLookDelta(t.deltaPosition.x * 0.28f, t.deltaPosition.y * 0.22f);
+                    didDrag = true;
                 }
             }
-            else if (Input.touchCount == 2 && _mode == BusCameraMode.FreeView)
+            else if (Input.touchCount == 2)
             {
                 Touch t0 = Input.GetTouch(0);
                 Touch t1 = Input.GetTouch(1);
                 float prevDist = ((t0.position - t0.deltaPosition) - (t1.position - t1.deltaPosition)).magnitude;
                 float currDist = (t0.position - t1.position).magnitude;
                 freeDistance = Mathf.Clamp(freeDistance - (currDist - prevDist) * 0.03f, freeMinDist, freeMaxDist);
+                chaseDistance = Mathf.Clamp(chaseDistance - (currDist - prevDist) * 0.02f, 8f, 22f);
             }
             else if (Input.GetMouseButton(1))
             {
                 ApplyLookDelta(Input.GetAxis("Mouse X") * 3.2f, Input.GetAxis("Mouse Y") * 2.5f);
+                didDrag = true;
             }
+
+            if (didDrag) _chaseIdleTimer = 0f;
+            else _chaseIdleTimer += Time.deltaTime;
 
             if (_mode == BusCameraMode.FreeView)
             {
@@ -152,6 +164,11 @@ namespace BusGame.Vehicle
             {
                 _cabinYaw = Mathf.Clamp(_cabinYaw + dx, -85f, 85f);
                 _cabinPitch = Mathf.Clamp(_cabinPitch - dy, -30f, 35f);
+            }
+            else if (_mode == BusCameraMode.ChaseView)
+            {
+                _chaseYawOffset += dx;
+                _chasePitchOffset = Mathf.Clamp(_chasePitchOffset - dy, -10f, 38f);
             }
             else if (_mode == BusCameraMode.FreeView)
             {
@@ -174,15 +191,23 @@ namespace BusGame.Vehicle
 
         private void UpdateChaseView()
         {
+            if (_chaseIdleTimer > 3.2f)
+            {
+                _chaseYawOffset = Mathf.Lerp(_chaseYawOffset, 0f, Time.deltaTime * 2.5f);
+                _chasePitchOffset = Mathf.Lerp(_chasePitchOffset, 0f, Time.deltaTime * 2.5f);
+            }
+
             Vector3 flatForward = targetBus.forward;
             flatForward.y = 0f;
             if (flatForward.sqrMagnitude < 0.01f) flatForward = Vector3.forward;
             flatForward.Normalize();
 
-            Vector3 desiredPos = targetBus.position - flatForward * chaseDistance + Vector3.up * chaseHeight;
+            Quaternion orbit = Quaternion.Euler(_chasePitchOffset, _chaseYawOffset, 0f);
+            Vector3 desiredDir = orbit * flatForward;
+            Vector3 desiredPos = targetBus.position - desiredDir * chaseDistance + Vector3.up * chaseHeight;
             transform.position = Vector3.Lerp(transform.position, desiredPos, Time.deltaTime * chaseFollowDamping);
 
-            Vector3 lookTarget = targetBus.position + Vector3.up * 2.1f + flatForward * 3.5f;
+            Vector3 lookTarget = targetBus.position + Vector3.up * 2.1f + desiredDir * 3.5f;
             Quaternion desiredRot = Quaternion.LookRotation(lookTarget - transform.position, Vector3.up);
             transform.rotation = Quaternion.Slerp(transform.rotation, desiredRot, Time.deltaTime * (chaseFollowDamping + 2f));
 

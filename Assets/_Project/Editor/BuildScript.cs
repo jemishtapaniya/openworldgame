@@ -72,6 +72,20 @@ namespace BusGame.Editor
             PlayerSettings.allowedAutorotateToLandscapeRight = true;
             PlayerSettings.allowedAutorotateToPortrait = false;
             PlayerSettings.allowedAutorotateToPortraitUpsideDown = false;
+
+            // Force Legacy Input Manager (activeInputHandler = 0) so UnityEngine.Input never throws
+            // InvalidOperationException on Android IL2CPP builds.
+            var psAssets = AssetDatabase.LoadAllAssetsAtPath("ProjectSettings/ProjectSettings.asset");
+            if (psAssets != null && psAssets.Length > 0)
+            {
+                var so = new SerializedObject(psAssets[0]);
+                var prop = so.FindProperty("activeInputHandler");
+                if (prop != null)
+                {
+                    prop.intValue = 0;
+                    so.ApplyModifiedPropertiesWithoutUndo();
+                }
+            }
         }
 
         private static void ConfigureSigningKeystore()

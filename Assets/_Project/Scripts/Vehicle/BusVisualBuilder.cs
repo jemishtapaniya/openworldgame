@@ -176,10 +176,23 @@ namespace BusGame.Vehicle
             Renderer revL = AddPart(visual.transform, "ReverseLightL", PrimitiveType.Cube, new Vector3(-0.68f, 1.05f, -5.75f), new Vector3(0.18f, 0.14f, 0.05f), MakeMat(new Color(0.8f, 0.8f, 0.75f), 0.7f, 0f), false, allRenderers).GetComponent<Renderer>();
             Renderer revR = AddPart(visual.transform, "ReverseLightR", PrimitiveType.Cube, new Vector3(0.68f, 1.05f, -5.75f), new Vector3(0.18f, 0.14f, 0.05f), MakeMat(new Color(0.8f, 0.8f, 0.75f), 0.7f, 0f), false, allRenderers).GetComponent<Renderer>();
 
-            Renderer indFL = AddPart(visual.transform, "IndFL", PrimitiveType.Cube, new Vector3(-1.16f, 0.92f, 5.75f), new Vector3(0.14f, 0.14f, 0.05f), MakeMat(new Color(0.75f, 0.42f, 0.05f), 0.6f, 0f), false, allRenderers).GetComponent<Renderer>();
-            Renderer indRL = AddPart(visual.transform, "IndRL", PrimitiveType.Cube, new Vector3(-1.16f, 1.25f, -5.75f), new Vector3(0.14f, 0.14f, 0.05f), MakeMat(new Color(0.75f, 0.42f, 0.05f), 0.6f, 0f), false, allRenderers).GetComponent<Renderer>();
-            Renderer indFR = AddPart(visual.transform, "IndFR", PrimitiveType.Cube, new Vector3(1.16f, 0.92f, 5.75f), new Vector3(0.14f, 0.14f, 0.05f), MakeMat(new Color(0.75f, 0.42f, 0.05f), 0.6f, 0f), false, allRenderers).GetComponent<Renderer>();
-            Renderer indRR = AddPart(visual.transform, "IndRR", PrimitiveType.Cube, new Vector3(1.16f, 1.25f, -5.75f), new Vector3(0.14f, 0.14f, 0.05f), MakeMat(new Color(0.75f, 0.42f, 0.05f), 0.6f, 0f), false, allRenderers).GetComponent<Renderer>();
+            Renderer indFL = AddPart(visual.transform, "IndFL", PrimitiveType.Cube, new Vector3(-1.14f, 0.92f, 5.76f), new Vector3(0.22f, 0.16f, 0.06f), MakeMat(new Color(0.55f, 0.30f, 0.04f), 0.7f, 0f), false, allRenderers).GetComponent<Renderer>();
+            Renderer indRL = AddPart(visual.transform, "IndRL", PrimitiveType.Cube, new Vector3(-1.10f, 1.32f, -5.78f), new Vector3(0.28f, 0.16f, 0.06f), MakeMat(new Color(0.55f, 0.30f, 0.04f), 0.7f, 0f), false, allRenderers).GetComponent<Renderer>();
+            Renderer indSL1 = AddPart(visual.transform, "IndSideL1", PrimitiveType.Cube, new Vector3(-1.28f, 1.02f, 4.45f), new Vector3(0.05f, 0.11f, 0.24f), MakeMat(new Color(0.55f, 0.30f, 0.04f), 0.7f, 0f), false, allRenderers).GetComponent<Renderer>();
+            Renderer indSL2 = AddPart(visual.transform, "IndSideL2", PrimitiveType.Cube, new Vector3(-1.28f, 1.02f, -0.4f), new Vector3(0.05f, 0.11f, 0.24f), MakeMat(new Color(0.55f, 0.30f, 0.04f), 0.7f, 0f), false, allRenderers).GetComponent<Renderer>();
+            Renderer indSL3 = AddPart(visual.transform, "IndSideL3", PrimitiveType.Cube, new Vector3(-1.28f, 1.02f, -4.6f), new Vector3(0.05f, 0.11f, 0.24f), MakeMat(new Color(0.55f, 0.30f, 0.04f), 0.7f, 0f), false, allRenderers).GetComponent<Renderer>();
+
+            Renderer indFR = AddPart(visual.transform, "IndFR", PrimitiveType.Cube, new Vector3(1.14f, 0.92f, 5.76f), new Vector3(0.22f, 0.16f, 0.06f), MakeMat(new Color(0.55f, 0.30f, 0.04f), 0.7f, 0f), false, allRenderers).GetComponent<Renderer>();
+            Renderer indRR = AddPart(visual.transform, "IndRR", PrimitiveType.Cube, new Vector3(1.10f, 1.32f, -5.78f), new Vector3(0.28f, 0.16f, 0.06f), MakeMat(new Color(0.55f, 0.30f, 0.04f), 0.7f, 0f), false, allRenderers).GetComponent<Renderer>();
+            Renderer indSR1 = AddPart(visual.transform, "IndSideR1", PrimitiveType.Cube, new Vector3(1.28f, 1.02f, 3.35f), new Vector3(0.05f, 0.11f, 0.24f), MakeMat(new Color(0.55f, 0.30f, 0.04f), 0.7f, 0f), false, allRenderers).GetComponent<Renderer>();
+            Renderer indSR2 = AddPart(visual.transform, "IndSideR2", PrimitiveType.Cube, new Vector3(1.28f, 1.02f, -0.4f), new Vector3(0.05f, 0.11f, 0.24f), MakeMat(new Color(0.55f, 0.30f, 0.04f), 0.7f, 0f), false, allRenderers).GetComponent<Renderer>();
+            Renderer indSR3 = AddPart(visual.transform, "IndSideR3", PrimitiveType.Cube, new Vector3(1.28f, 1.02f, -4.6f), new Vector3(0.05f, 0.11f, 0.24f), MakeMat(new Color(0.55f, 0.30f, 0.04f), 0.7f, 0f), false, allRenderers).GetComponent<Renderer>();
+
+            // Beveled upper side roof fairing strips (smooth coach shoulder line instead of hard 90-degree box edge)
+            AddPart(visual.transform, "RoofBevelL", PrimitiveType.Cube, new Vector3(-1.18f, 3.07f, 0f), new Vector3(0.22f, 0.18f, 11.1f), roofWhiteMat, false, allRenderers, Quaternion.Euler(0f, 0f, 28f));
+            AddPart(visual.transform, "RoofBevelR", PrimitiveType.Cube, new Vector3( 1.18f, 3.07f, 0f), new Vector3(0.22f, 0.18f, 11.1f), roofWhiteMat, false, allRenderers, Quaternion.Euler(0f, 0f, -28f));
+            AddPart(visual.transform, "WaistWhiteBandL", PrimitiveType.Cube, new Vector3(-1.265f, 1.44f, 0f), new Vector3(0.02f, 0.12f, 11.35f), roofWhiteMat, false, allRenderers);
+            AddPart(visual.transform, "WaistWhiteBandR", PrimitiveType.Cube, new Vector3( 1.265f, 1.44f, 0.2f), new Vector3(0.02f, 0.12f, 10.55f), roofWhiteMat, false, allRenderers);
 
             // Wheels & WheelColliders (Wheelbase ~ 5.8m: Front Z=+3.2, Rear Z=-2.6)
             GameObject wheelColRoot = new GameObject("WheelColliders");
@@ -223,8 +236,8 @@ namespace BusGame.Vehicle
                 new[] { headL, headR },
                 new[] { brakeL, brakeR },
                 new[] { revL, revR },
-                new[] { indFL, indRL },
-                new[] { indFR, indRR },
+                new[] { indFL, indRL, indSL1, indSL2, indSL3 },
+                new[] { indFR, indRR, indSR1, indSR2, indSR3 },
                 doorA.transform, doorB.transform,
                 input);
 
