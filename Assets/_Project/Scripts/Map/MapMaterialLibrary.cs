@@ -28,33 +28,39 @@ namespace BusGame.Map
         {
             Shader lit = FindUrpLitShader();
 
-            GroundMaterial = CreateInstancedMaterial(lit, new Color(0.32f, 0.34f, 0.28f), 0.08f, 0f);
+            GroundMaterial = CreateInstancedMaterial(lit, new Color(0.26f, 0.27f, 0.23f), 0.08f, 0f);
             GroundMaterial.mainTexture = GenerateGroundTexture();
 
-            RoadMaterial = CreateInstancedMaterial(lit, Color.white, 0.38f, 0f);
+            RoadMaterial = CreateInstancedMaterial(lit, Color.white, 0.42f, 0f);
             RoadMaterial.mainTexture = GenerateRoadTexture();
+            if (RoadMaterial.HasProperty("_BumpMap"))
+            {
+                RoadMaterial.EnableKeyword("_NORMALMAP");
+                RoadMaterial.SetTexture("_BumpMap", GenerateAsphaltNormalMap());
+                if (RoadMaterial.HasProperty("_BumpScale")) RoadMaterial.SetFloat("_BumpScale", 0.55f);
+            }
 
-            SidewalkMaterial = CreateInstancedMaterial(lit, Color.white, 0.18f, 0f);
+            SidewalkMaterial = CreateInstancedMaterial(lit, Color.white, 0.16f, 0f);
             SidewalkMaterial.mainTexture = GenerateSidewalkTexture();
 
-            WaterMaterial = CreateInstancedMaterial(lit, new Color(0.08f, 0.36f, 0.56f), 0.92f, 0.2f);
-            ParkMaterial = CreateInstancedMaterial(lit, Color.white, 0.12f, 0f);
+            WaterMaterial = CreateInstancedMaterial(lit, new Color(0.06f, 0.28f, 0.42f), 0.94f, 0.25f);
+            ParkMaterial = CreateInstancedMaterial(lit, Color.white, 0.10f, 0f);
             ParkMaterial.mainTexture = GenerateGrassTexture();
 
-            TreeTrunkMaterial = CreateInstancedMaterial(lit, new Color(0.36f, 0.24f, 0.14f), 0.1f, 0f);
-            TreeFoliageMaterial = CreateInstancedMaterial(lit, new Color(0.18f, 0.48f, 0.19f), 0.15f, 0f);
+            TreeTrunkMaterial = CreateInstancedMaterial(lit, new Color(0.29f, 0.21f, 0.14f), 0.08f, 0f);
+            TreeFoliageMaterial = CreateInstancedMaterial(lit, new Color(0.16f, 0.34f, 0.15f), 0.12f, 0f);
 
-            StreetPoleMaterial = CreateInstancedMaterial(lit, new Color(0.28f, 0.30f, 0.34f), 0.55f, 0.65f);
-            StreetLampMaterial = CreateInstancedMaterial(lit, new Color(1f, 0.95f, 0.80f), 0.8f, 0f);
+            StreetPoleMaterial = CreateInstancedMaterial(lit, new Color(0.24f, 0.26f, 0.29f), 0.6f, 0.72f);
+            StreetLampMaterial = CreateInstancedMaterial(lit, new Color(1f, 0.94f, 0.78f), 0.85f, 0f);
 
-            RoofMaterial = CreateInstancedMaterial(lit, new Color(0.38f, 0.39f, 0.42f), 0.18f, 0f);
+            RoofMaterial = CreateInstancedMaterial(lit, new Color(0.32f, 0.33f, 0.35f), 0.16f, 0f);
 
             Color[] wallColors =
             {
-                new Color(0.84f, 0.81f, 0.76f), // Cream modern residential
-                new Color(0.74f, 0.50f, 0.40f), // Terracotta brick apartment
-                new Color(0.66f, 0.76f, 0.86f), // Glass curtain-wall office
-                new Color(0.82f, 0.77f, 0.64f)  // Warm sandstone commercial
+                new Color(0.76f, 0.74f, 0.70f), // Muted architectural concrete
+                new Color(0.60f, 0.40f, 0.33f), // Weathered terracotta brick
+                new Color(0.54f, 0.63f, 0.72f), // Tinted reflective curtain-wall glass
+                new Color(0.72f, 0.67f, 0.57f)  // Warm muted limestone
             };
 
             BuildingFacadeMaterials = new Material[wallColors.Length];
@@ -106,10 +112,31 @@ namespace BusGame.Map
             return mat;
         }
 
+        private static Texture2D GenerateAsphaltNormalMap()
+        {
+            const int s = 128;
+            var tex = new Texture2D(s, s, TextureFormat.RGBA32, true, true)
+            {
+                wrapMode = TextureWrapMode.Repeat,
+                filterMode = FilterMode.Bilinear
+            };
+            var px = new Color[s * s];
+            var rng = new System.Random(2026);
+            for (int i = 0; i < px.Length; i++)
+            {
+                float nx = 0.5f + ((float)rng.NextDouble() - 0.5f) * 0.28f;
+                float ny = 0.5f + ((float)rng.NextDouble() - 0.5f) * 0.28f;
+                px[i] = new Color(nx, ny, 1.0f, 1.0f);
+            }
+            tex.SetPixels(px);
+            tex.Apply();
+            return tex;
+        }
+
         private static Texture2D GenerateRoadTexture()
         {
-            const int w = 256;
-            const int h = 256;
+            const int w = 512;
+            const int h = 512;
             var tex = new Texture2D(w, h, TextureFormat.RGBA32, true)
             {
                 wrapMode = TextureWrapMode.Repeat,
@@ -122,22 +149,22 @@ namespace BusGame.Map
             {
                 for (int x = 0; x < w; x++)
                 {
-                    float grain = ((float)rng.NextDouble() - 0.5f) * 0.055f;
-                    // Subtle darker tire-track wear in both lanes
-                    float leftLane = Mathf.Exp(-Mathf.Pow((x - w * 0.28f) / 18f, 2f)) * 0.045f;
-                    float rightLane = Mathf.Exp(-Mathf.Pow((x - w * 0.72f) / 18f, 2f)) * 0.045f;
-                    float baseV = 0.19f + grain - leftLane - rightLane;
-                    Color c = new Color(baseV, baseV + 0.005f, baseV + 0.012f, 1f);
+                    float fineGrain = ((float)rng.NextDouble() - 0.5f) * 0.06f;
+                    float macroPatch = Mathf.Sin(x * 0.045f) * Mathf.Cos(y * 0.032f) * 0.015f;
+                    float leftLane = Mathf.Exp(-Mathf.Pow((x - w * 0.28f) / 36f, 2f)) * 0.04f;
+                    float rightLane = Mathf.Exp(-Mathf.Pow((x - w * 0.72f) / 36f, 2f)) * 0.04f;
+                    float baseV = 0.145f + fineGrain + macroPatch - leftLane - rightLane;
+                    Color c = new Color(baseV, baseV + 0.004f, baseV + 0.010f, 1f);
 
-                    // Crisp white shoulder lines
-                    if ((x >= 8 && x <= 13) || (x >= w - 14 && x <= w - 9))
-                        c = new Color(0.92f, 0.92f, 0.90f, 1f);
+                    // Crisp weathered white shoulder lines
+                    if ((x >= 16 && x <= 25) || (x >= w - 26 && x <= w - 17))
+                        c = new Color(0.84f, 0.84f, 0.81f, 1f) * (0.94f + fineGrain);
 
-                    // Double dashed yellow centerline divider
-                    if ((x >= w / 2 - 4 && x <= w / 2 - 1) || (x >= w / 2 + 1 && x <= w / 2 + 4))
+                    // Double dashed yellow/amber centerline divider
+                    if ((x >= w / 2 - 7 && x <= w / 2 - 2) || (x >= w / 2 + 2 && x <= w / 2 + 7))
                     {
-                        if ((y % 64) < 36)
-                            c = new Color(0.96f, 0.78f, 0.18f, 1f);
+                        if ((y % 128) < 70)
+                            c = new Color(0.88f, 0.70f, 0.18f, 1f) * (0.95f + fineGrain);
                     }
 
                     px[y * w + x] = c;
@@ -182,8 +209,8 @@ namespace BusGame.Map
             var rng = new System.Random(73);
             for (int i = 0; i < px.Length; i++)
             {
-                float n = ((float)rng.NextDouble() - 0.5f) * 0.09f;
-                px[i] = new Color(0.18f + n * 0.4f, 0.49f + n, 0.17f + n * 0.4f, 1f);
+                float n = ((float)rng.NextDouble() - 0.5f) * 0.07f;
+                px[i] = new Color(0.18f + n * 0.4f, 0.34f + n, 0.16f + n * 0.4f, 1f);
             }
             tex.SetPixels(px);
             tex.Apply();

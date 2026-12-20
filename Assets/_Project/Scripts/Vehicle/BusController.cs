@@ -235,6 +235,7 @@ namespace BusGame.Vehicle
                 bool overSpeed = SpeedKmh >= maxSpeedKmh;
                 if (!overSpeed && throttleIn > 0.02f)
                 {
+                    if (_rb.IsSleeping()) _rb.WakeUp();
                     float normRpm = Mathf.Clamp01(_engineRpm / maxRpm);
                     float curveMult = engineTorqueCurve.Evaluate(normRpm);
                     float gearRatio = _driveMode == DriveMode.Reverse

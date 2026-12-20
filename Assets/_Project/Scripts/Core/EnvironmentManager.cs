@@ -94,8 +94,8 @@ namespace BusGame.Core
             if (skyShader != null)
             {
                 _proceduralSky = new Material(skyShader);
-                _proceduralSky.SetFloat("_SunSize", 0.04f);
-                _proceduralSky.SetFloat("_AtmosphereThickness", 1.0f);
+                _proceduralSky.SetFloat("_SunSize", 0.032f);
+                _proceduralSky.SetFloat("_AtmosphereThickness", 1.15f);
                 RenderSettings.skybox = _proceduralSky;
             }
 
@@ -116,17 +116,20 @@ namespace BusGame.Core
             VolumeProfile profile = ScriptableObject.CreateInstance<VolumeProfile>();
 
             Bloom bloom = profile.Add<Bloom>(true);
-            bloom.threshold.value = 0.92f;
-            bloom.intensity.value = 0.45f;
-            bloom.scatter.value = 0.65f;
+            bloom.threshold.value = 1.05f;
+            bloom.intensity.value = 0.28f;
+            bloom.scatter.value = 0.58f;
+
+            Tonemapping tonemap = profile.Add<Tonemapping>(true);
+            tonemap.mode.value = TonemappingMode.ACES;
 
             ColorAdjustments colorAdj = profile.Add<ColorAdjustments>(true);
-            colorAdj.postExposure.value = 0.12f;
-            colorAdj.contrast.value = 12f;
-            colorAdj.saturation.value = 10f;
+            colorAdj.postExposure.value = 0.18f;
+            colorAdj.contrast.value = 16f;
+            colorAdj.saturation.value = 6f;
 
             Vignette vig = profile.Add<Vignette>(true);
-            vig.intensity.value = 0.18f;
+            vig.intensity.value = 0.14f;
 
             _postVolume.profile = profile;
         }

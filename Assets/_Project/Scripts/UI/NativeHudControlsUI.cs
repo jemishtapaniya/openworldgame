@@ -7,9 +7,10 @@ using UnityEngine;
 namespace BusGame.UI
 {
     /// <summary>
-    /// Rock-solid multi-touch driving controls & Pause/Settings menu rendered natively via OnGUI
-    /// using raw Input.touches (bypasses EventSystem/GraphicRaycaster completely so every button,
-    /// steering wheel, gas/brake pedal, gear, camera, weather, and pause button works on 100% of Android devices).
+    /// Native multi-touch + Event.current HUD controls and Pause/Settings menu.
+    /// Uses cached GUIStyles, explicit background textures, and timer-backed hold states
+    /// so every button (SKY, CAM, ||, indicators, LIT, DOOR, GAS, BRAKE, HORN, GEAR, PARK, steering)
+    /// renders brightly and responds reliably across all Android devices and screen sizes.
     /// </summary>
     public class NativeHudControlsUI : MonoBehaviour
     {
@@ -28,16 +29,16 @@ namespace BusGame.UI
         private bool _showSettings;
         private int _steerFingerId = -1;
         private float _steerAngleDeg;
-        private float _guiSteerDir;
-        private bool _guiGasHeld;
-        private bool _guiBrakeHeld;
-        private bool _guiHornHeld;
+        private float _steerHoldTimer;
+        private float _steerHoldDir;
+        private float _gasHoldTimer;
+        private float _brakeHoldTimer;
+        private float _hornHoldTimer;
         private const float MaxSteerWheelDeg = 140f;
+        private const float HoldPersistSeconds = 0.14f;
 
-        private bool _isLoadingWorld;
         private string _mapStatusText = "";
 
-        // Virtual 1280x720 coordinate rects
         private const float RefW = 1280f;
         private const float RefH = 720f;
 
@@ -49,30 +50,34 @@ namespace BusGame.UI
         private Texture2D _texActive;
         private Texture2D _texWheel;
         private Texture2D _texCard;
-        private GUIStyle _btnStyle;
-        private GUIStyle _bigBtnStyle;
+        private Texture2D _texOverlay;
+        private Texture2D _texClear;
+
+        private GUIStyle _textStyle;
+        private GUIStyle _bigTextStyle;
         private GUIStyle _labelStyle;
         private GUIStyle _titleStyle;
+        private GUIStyle _invisibleBtnStyle;
         private bool _stylesReady;
 
-        // Control rectangles in virtual 1280x720 space (top-left origin)
-        private readonly Rect _rectWheel = new Rect(30f, 480f, 200f, 200f);
-        private readonly Rect _rectSteerL = new Rect(30f, 560f, 105f, 105f);
-        private readonly Rect _rectSteerR = new Rect(150f, 560f, 105f, 105f);
+        // Control rectangles in virtual 1280x720 space
+        private readonly Rect _rectWheel = new Rect(28f, 478f, 204f, 204f);
+        private readonly Rect _rectSteerL = new Rect(28f, 560f, 108f, 108f);
+        private readonly Rect _rectSteerR = new Rect(150f, 560f, 108f, 108f);
 
-        private readonly Rect _rectGas = new Rect(1135f, 495f, 115f, 185f);
-        private readonly Rect _rectBrake = new Rect(1005f, 525f, 115f, 155f);
-        private readonly Rect _rectHorn = new Rect(1135f, 425f, 115f, 54f);
-        private readonly Rect _rectGear = new Rect(885f, 525f, 104f, 68f);
-        private readonly Rect _rectPark = new Rect(885f, 610f, 104f, 68f);
+        private readonly Rect _rectGas = new Rect(1134f, 492f, 118f, 190f);
+        private readonly Rect _rectBrake = new Rect(1002f, 524f, 118f, 158f);
+        private readonly Rect _rectHorn = new Rect(1134f, 424f, 118f, 54f);
+        private readonly Rect _rectGear = new Rect(880f, 524f, 108f, 70f);
+        private readonly Rect _rectPark = new Rect(880f, 610f, 108f, 70f);
 
-        private readonly Rect _rectPause = new Rect(1196f, 18f, 66f, 48f);
-        private readonly Rect _rectCam = new Rect(1112f, 18f, 76f, 48f);
-        private readonly Rect _rectSky = new Rect(1028f, 18f, 76f, 48f);
-        private readonly Rect _rectIndL = new Rect(956f, 76f, 68f, 44f);
-        private readonly Rect _rectIndR = new Rect(1032f, 76f, 68f, 44f);
-        private readonly Rect _rectLit = new Rect(1108f, 76f, 70f, 44f);
-        private readonly Rect _rectDoor = new Rect(1186f, 76f, 76f, 44f);
+        private readonly Rect _rectPause = new Rect(1192f, 18f, 70f, 50f);
+        private readonly Rect _rectCam = new Rect(1106f, 18f, 78f, 50f);
+        private readonly Rect _rectSky = new Rect(1020f, 18f, 78f, 50f);
+        private readonly Rect _rectIndL = new Rect(952f, 78f, 70f, 46f);
+        private readonly Rect _rectIndR = new Rect(1030f, 78f, 70f, 46f);
+        private readonly Rect _rectLit = new Rect(1108f, 78f, 72f, 46f);
+        private readonly Rect _rectDoor = new Rect(1188f, 78f, 74f, 46f);
 
         public void Initialize(
             GameStateManager stateManager,
@@ -89,19 +94,20 @@ namespace BusGame.UI
             _camera = cam;
             _map = map;
 
-            _texDark = MakeSolid(new Color(0.11f, 0.14f, 0.20f, 0.88f));
-            _texGreen = MakeSolid(new Color(0.14f, 0.62f, 0.34f, 0.90f));
-            _texRed = MakeSolid(new Color(0.76f, 0.20f, 0.18f, 0.90f));
-            _texBlue = MakeSolid(new Color(0.20f, 0.44f, 0.74f, 0.90f));
-            _texAmber = MakeSolid(new Color(0.86f, 0.60f, 0.12f, 0.90f));
-            _texActive = MakeSolid(new Color(0.24f, 0.68f, 0.92f, 0.95f));
-            _texCard = MakeSolid(new Color(0.08f, 0.11f, 0.16f, 0.94f));
+            _texDark = MakeSolid(new Color(0.11f, 0.14f, 0.21f, 0.90f));
+            _texGreen = MakeSolid(new Color(0.14f, 0.62f, 0.34f, 0.92f));
+            _texRed = MakeSolid(new Color(0.76f, 0.20f, 0.18f, 0.92f));
+            _texBlue = MakeSolid(new Color(0.19f, 0.44f, 0.76f, 0.92f));
+            _texAmber = MakeSolid(new Color(0.88f, 0.60f, 0.12f, 0.92f));
+            _texActive = MakeSolid(new Color(0.22f, 0.68f, 0.92f, 0.95f));
+            _texCard = MakeSolid(new Color(0.08f, 0.11f, 0.17f, 0.96f));
+            _texOverlay = MakeSolid(new Color(0f, 0f, 0f, 0.65f));
+            _texClear = MakeSolid(new Color(0f, 0f, 0f, 0f));
             _texWheel = CreateWheelTexture();
         }
 
         public void SetWorldLoading(bool loading, string statusMessage = "")
         {
-            _isLoadingWorld = loading;
             _mapStatusText = statusMessage;
         }
 
@@ -110,27 +116,31 @@ namespace BusGame.UI
             if (_stylesReady) return;
             _stylesReady = true;
 
-            _btnStyle = new GUIStyle(GUI.skin.button)
+            _textStyle = new GUIStyle(GUI.skin.label)
             {
                 fontSize = 15,
                 fontStyle = FontStyle.Bold,
                 alignment = TextAnchor.MiddleCenter
             };
-            _btnStyle.normal.textColor = Color.white;
-            _btnStyle.active.textColor = Color.yellow;
-            _btnStyle.hover.textColor = Color.white;
+            _textStyle.normal.textColor = Color.white;
 
-            _bigBtnStyle = new GUIStyle(_btnStyle) { fontSize = 19 };
+            _bigTextStyle = new GUIStyle(_textStyle) { fontSize = 19 };
 
             _labelStyle = new GUIStyle(GUI.skin.label)
             {
-                fontSize = 15,
+                fontSize = 14,
                 fontStyle = FontStyle.Bold,
                 alignment = TextAnchor.MiddleCenter
             };
             _labelStyle.normal.textColor = Color.white;
 
-            _titleStyle = new GUIStyle(_labelStyle) { fontSize = 26 };
+            _titleStyle = new GUIStyle(_textStyle) { fontSize = 26 };
+
+            _invisibleBtnStyle = new GUIStyle(GUI.skin.button);
+            _invisibleBtnStyle.normal.background = _texClear;
+            _invisibleBtnStyle.hover.background = _texClear;
+            _invisibleBtnStyle.active.background = _texClear;
+            _invisibleBtnStyle.focused.background = _texClear;
         }
 
         private void GetVirtualTransform(out float scale, out float offX, out float offY)
@@ -152,6 +162,11 @@ namespace BusGame.UI
             if (_stateManager == null || _input == null) return;
             if (_stateManager.CurrentState != GameState.Playing)
             {
+                _gasHoldTimer = 0f;
+                _brakeHoldTimer = 0f;
+                _hornHoldTimer = 0f;
+                _steerHoldTimer = 0f;
+                _steerHoldDir = 0f;
                 _input.SetUiThrottle(0f);
                 _input.SetUiBrake(0f);
                 _input.SetUiHorn(false);
@@ -160,12 +175,17 @@ namespace BusGame.UI
                 return;
             }
 
-            // Real multi-touch polling for simultaneous Gas/Brake + Steering + Horn
-            float throttle = 0f;
-            float brake = 0f;
-            bool horn = false;
-            float buttonSteer = 0f;
-            bool steerFingerStillHeld = false;
+            float dt = Time.unscaledDeltaTime;
+            _gasHoldTimer = Mathf.Max(0f, _gasHoldTimer - dt);
+            _brakeHoldTimer = Mathf.Max(0f, _brakeHoldTimer - dt);
+            _hornHoldTimer = Mathf.Max(0f, _hornHoldTimer - dt);
+            _steerHoldTimer = Mathf.Max(0f, _steerHoldTimer - dt);
+
+            float touchThrottle = 0f;
+            float touchBrake = 0f;
+            bool touchHorn = false;
+            float touchSteerDir = 0f;
+            bool wheelFingerHeld = false;
 
             bool useWheel = GameSettings.Current.steeringMode == SteeringInputMode.OnScreenWheel;
             bool useButtons = GameSettings.Current.steeringMode == SteeringInputMode.OnScreenButtons;
@@ -176,115 +196,68 @@ namespace BusGame.UI
                 for (int i = 0; i < count; i++)
                 {
                     Touch t = Input.GetTouch(i);
+                    if (t.phase == TouchPhase.Ended || t.phase == TouchPhase.Canceled) continue;
+
                     Vector2 p = ScreenToVirtualGui(t.position);
-
-                    bool held = t.phase != TouchPhase.Ended && t.phase != TouchPhase.Canceled;
-                    if (held)
-                    {
-                        if (_rectGas.Contains(p)) throttle = 1f;
-                        if (_rectBrake.Contains(p)) brake = 1f;
-                        if (_rectHorn.Contains(p)) horn = true;
-
-                        if (useButtons)
-                        {
-                            if (_rectSteerL.Contains(p)) buttonSteer = -1f;
-                            if (_rectSteerR.Contains(p)) buttonSteer = 1f;
-                        }
-                        else if (useWheel)
-                        {
-                            if (t.phase == TouchPhase.Began && _rectWheel.Contains(p) && _steerFingerId == -1)
-                            {
-                                _steerFingerId = t.fingerId;
-                            }
-                            if (t.fingerId == _steerFingerId)
-                            {
-                                steerFingerStillHeld = true;
-                                UpdateWheelAngle(p);
-                            }
-                        }
-                    }
-
-                    // Tap actions are handled reliably via GUI.Button in OnGUI() (no double-firing here)
-                }
-            }
-            else
-            {
-                // Desktop mouse fallback for Editor testing
-                Vector2 mp = ScreenToVirtualGui(Input.mousePosition);
-                if (Input.GetMouseButton(0))
-                {
-                    if (_rectGas.Contains(mp)) throttle = 1f;
-                    if (_rectBrake.Contains(mp)) brake = 1f;
-                    if (_rectHorn.Contains(mp)) horn = true;
+                    if (_rectGas.Contains(p)) touchThrottle = 1f;
+                    if (_rectBrake.Contains(p)) touchBrake = 1f;
+                    if (_rectHorn.Contains(p)) touchHorn = true;
 
                     if (useButtons)
                     {
-                        if (_rectSteerL.Contains(mp)) buttonSteer = -1f;
-                        if (_rectSteerR.Contains(mp)) buttonSteer = 1f;
+                        if (_rectSteerL.Contains(p)) touchSteerDir = -1f;
+                        if (_rectSteerR.Contains(p)) touchSteerDir = 1f;
                     }
-                    else if (useWheel && _rectWheel.Contains(mp))
+                    else if (useWheel)
                     {
-                        steerFingerStillHeld = true;
-                        UpdateWheelAngle(mp);
+                        if (t.phase == TouchPhase.Began && _rectWheel.Contains(p) && _steerFingerId == -1)
+                            _steerFingerId = t.fingerId;
+                        if (t.fingerId == _steerFingerId)
+                        {
+                            wheelFingerHeld = true;
+                            UpdateWheelAngle(p);
+                        }
                     }
                 }
-                // Tap actions handled via GUI.Button in OnGUI()
             }
 
-            if (!steerFingerStillHeld)
-            {
-                _steerFingerId = -1;
-                _steerAngleDeg = Mathf.MoveTowards(_steerAngleDeg, 0f, Time.unscaledDeltaTime * 340f);
-            }
+            if (!wheelFingerHeld) _steerFingerId = -1;
 
-            _input.SetUiThrottle(Mathf.Max(throttle, _guiGasHeld ? 1f : 0f));
-            _input.SetUiBrake(Mathf.Max(brake, _guiBrakeHeld ? 1f : 0f));
-            _input.SetUiHorn(horn || _guiHornHeld);
+            float finalThrottle = Mathf.Max(touchThrottle, _gasHoldTimer > 0f ? 1f : 0f);
+            float finalBrake = Mathf.Max(touchBrake, _brakeHoldTimer > 0f ? 1f : 0f);
+            bool finalHorn = touchHorn || _hornHoldTimer > 0f;
+
+            _input.SetUiThrottle(finalThrottle);
+            _input.SetUiBrake(finalBrake);
+            _input.SetUiHorn(finalHorn);
+
+            float activeSteerDir = Mathf.Abs(touchSteerDir) > 0.01f
+                ? touchSteerDir
+                : (_steerHoldTimer > 0f ? _steerHoldDir : 0f);
 
             if (useWheel)
             {
-                if (Mathf.Abs(_guiSteerDir) > 0.01f && !steerFingerStillHeld)
+                if (!wheelFingerHeld)
                 {
-                    _steerAngleDeg = Mathf.MoveTowards(_steerAngleDeg, _guiSteerDir * MaxSteerWheelDeg, Time.unscaledDeltaTime * 360f);
+                    if (Mathf.Abs(activeSteerDir) > 0.01f)
+                        _steerAngleDeg = Mathf.MoveTowards(_steerAngleDeg, activeSteerDir * MaxSteerWheelDeg, dt * 360f);
+                    else
+                        _steerAngleDeg = Mathf.MoveTowards(_steerAngleDeg, 0f, dt * 320f);
                 }
                 _input.SetUiSteering(_steerAngleDeg / MaxSteerWheelDeg);
             }
             else if (useButtons)
             {
-                float finalSteer = Mathf.Abs(buttonSteer) > 0.01f ? buttonSteer : _guiSteerDir;
-                _input.SetUiSteering(finalSteer);
-            }
-
-            // Reset per-frame GUI hold flags (re-asserted during OnGUI events while finger is pressed)
-            if (Event.current == null || Event.current.type == EventType.Repaint)
-            {
-                _guiGasHeld = false;
-                _guiBrakeHeld = false;
-                _guiHornHeld = false;
-                _guiSteerDir = 0f;
+                _input.SetUiSteering(activeSteerDir);
             }
         }
 
         private void UpdateWheelAngle(Vector2 virtualPt)
         {
-            Vector2 center = _rectWheel.center;
-            Vector2 delta = virtualPt - center;
+            Vector2 delta = virtualPt - _rectWheel.center;
             if (delta.sqrMagnitude < 16f) return;
             float angle = Mathf.Atan2(delta.x, -delta.y) * Mathf.Rad2Deg;
             _steerAngleDeg = Mathf.Clamp(angle, -MaxSteerWheelDeg, MaxSteerWheelDeg);
-        }
-
-        private void HandleTapActions(Vector2 p)
-        {
-            if (_rectPause.Contains(p)) { _showSettings = false; _stateManager.TogglePause(); }
-            else if (_rectCam.Contains(p)) { _camera?.CycleCameraMode(); }
-            else if (_rectSky.Contains(p)) { OnCycleWeatherRequested?.Invoke(); }
-            else if (_rectGear.Contains(p)) { _input?.TriggerGearCycle(); }
-            else if (_rectPark.Contains(p)) { _input?.ToggleHandbrake(); }
-            else if (_rectIndL.Contains(p)) { _input?.TriggerLeftIndicator(); }
-            else if (_rectIndR.Contains(p)) { _input?.TriggerRightIndicator(); }
-            else if (_rectLit.Contains(p)) { _input?.TriggerHeadlights(); }
-            else if (_rectDoor.Contains(p)) { _input?.TriggerDoors(); }
         }
 
         private void OnGUI()
@@ -293,6 +266,7 @@ namespace BusGame.UI
             if (_stateManager.CurrentState != GameState.Playing && _stateManager.CurrentState != GameState.Paused)
                 return;
 
+            GUI.depth = -10;
             EnsureStyles();
             GetVirtualTransform(out float scale, out float offX, out float offY);
             Matrix4x4 prev = GUI.matrix;
@@ -315,51 +289,45 @@ namespace BusGame.UI
             // Map status pill near top-left under minimap
             if (!string.IsNullOrEmpty(_mapStatusText))
             {
-                GUI.DrawTexture(new Rect(18f, 224f, 174f, 28f), _texDark);
-                GUI.Label(new Rect(18f, 224f, 174f, 28f), _mapStatusText, _labelStyle);
+                GUI.DrawTexture(new Rect(18f, 224f, 184f, 28f), _texDark);
+                GUI.Label(new Rect(18f, 224f, 184f, 28f), _mapStatusText, _labelStyle);
             }
 
-            if (_isLoadingWorld)
-            {
-                GUI.DrawTexture(new Rect(440f, 300f, 400f, 90f), _texCard);
-                GUI.Label(new Rect(440f, 315f, 400f, 60f), "Loading roads & buildings...\nPlease wait a moment.", _labelStyle);
-            }
-
-            // Top-right utility buttons (GUI.Button guarantees clicks work via Event.current on every Android device)
+            // Top-right utility buttons (explicit texture + label + invisible GUI.Button hit zone)
             string camLabel = _camera == null ? "CAM" :
                 (_camera.CurrentMode == BusCameraMode.ChaseView ? "CHASE" :
                 (_camera.CurrentMode == BusCameraMode.CabinView ? "CABIN" : "FREE"));
 
-            if (DrawClickBtn(_rectSky, "SKY", _texDark)) OnCycleWeatherRequested?.Invoke();
-            if (DrawClickBtn(_rectCam, camLabel, _texDark)) _camera?.CycleCameraMode();
-            if (DrawClickBtn(_rectPause, "||", _texDark)) { _showSettings = false; _stateManager.TogglePause(); }
+            if (TapButton(_rectSky, "SKY", _texDark)) OnCycleWeatherRequested?.Invoke();
+            if (TapButton(_rectCam, camLabel, _texDark)) _camera?.CycleCameraMode();
+            if (TapButton(_rectPause, "||", _texDark)) { _showSettings = false; _stateManager.TogglePause(); }
 
             bool leftOn = _lights != null && (_lights.Indicators == IndicatorState.Left || _lights.Indicators == IndicatorState.Hazard);
             bool rightOn = _lights != null && (_lights.Indicators == IndicatorState.Right || _lights.Indicators == IndicatorState.Hazard);
             bool litOn = _lights != null && _lights.HeadlightsOn;
             bool doorOn = _lights != null && _lights.DoorsOpen;
 
-            if (DrawClickBtn(_rectIndL, "<|", leftOn ? _texAmber : _texDark)) _input?.TriggerLeftIndicator();
-            if (DrawClickBtn(_rectIndR, "|>", rightOn ? _texAmber : _texDark)) _input?.TriggerRightIndicator();
-            if (DrawClickBtn(_rectLit, "LIT", litOn ? _texActive : _texDark)) _input?.TriggerHeadlights();
-            if (DrawClickBtn(_rectDoor, "DOOR", doorOn ? _texActive : _texDark)) _input?.TriggerDoors();
+            if (TapButton(_rectIndL, "<|", leftOn ? _texAmber : _texDark)) _input?.TriggerLeftIndicator();
+            if (TapButton(_rectIndR, "|>", rightOn ? _texAmber : _texDark)) _input?.TriggerRightIndicator();
+            if (TapButton(_rectLit, "LIT", litOn ? _texActive : _texDark)) _input?.TriggerHeadlights();
+            if (TapButton(_rectDoor, "DOOR", doorOn ? _texActive : _texDark)) _input?.TriggerDoors();
 
-            // Right side driving pedals & switches (RepeatButton for continuous hold + Event.current pointer tracking)
-            if (DrawHoldBtn(_rectGas, "GAS", _texGreen, big: true)) _guiGasHeld = true;
-            if (DrawHoldBtn(_rectBrake, "BRAKE", _texRed, big: true)) _guiBrakeHeld = true;
-            if (DrawHoldBtn(_rectHorn, "HORN", _texAmber, big: false)) _guiHornHeld = true;
-            if (DrawClickBtn(_rectGear, _bus != null ? $"GEAR\n{_bus.GearDisplayString}" : "GEAR", _texBlue)) _input?.TriggerGearCycle();
-            if (DrawClickBtn(_rectPark, _bus != null && _bus.IsHandbrakeOn ? "PARK\nON" : "PARK\nOFF",
+            // Right-side pedals & switches
+            if (HoldButton(_rectGas, "GAS", _texGreen, big: true)) _gasHoldTimer = HoldPersistSeconds;
+            if (HoldButton(_rectBrake, "BRAKE", _texRed, big: true)) _brakeHoldTimer = HoldPersistSeconds;
+            if (HoldButton(_rectHorn, "HORN", _texAmber, big: false)) _hornHoldTimer = HoldPersistSeconds;
+            if (TapButton(_rectGear, _bus != null ? $"GEAR\n{_bus.GearDisplayString}" : "GEAR", _texBlue)) _input?.TriggerGearCycle();
+            if (TapButton(_rectPark, _bus != null && _bus.IsHandbrakeOn ? "PARK\nON" : "PARK\nOFF",
                 _bus != null && _bus.IsHandbrakeOn ? _texRed : _texDark)) _input?.ToggleHandbrake();
 
-            // Left side steering
+            // Left-side steering
             if (GameSettings.Current.steeringMode == SteeringInputMode.OnScreenWheel)
             {
-                // Left/Right invisible repeat zones across steering wheel for guaranteed Event.current steering
                 Rect leftHalf = new Rect(_rectWheel.x, _rectWheel.y, _rectWheel.width * 0.5f, _rectWheel.height);
                 Rect rightHalf = new Rect(_rectWheel.x + _rectWheel.width * 0.5f, _rectWheel.y, _rectWheel.width * 0.5f, _rectWheel.height);
-                if (CheckPointerInRect(leftHalf)) _guiSteerDir = -1f;
-                else if (CheckPointerInRect(rightHalf)) _guiSteerDir = 1f;
+
+                if (HoldInvisible(leftHalf)) { _steerHoldDir = -1f; _steerHoldTimer = HoldPersistSeconds; }
+                else if (HoldInvisible(rightHalf)) { _steerHoldDir = 1f; _steerHoldTimer = HoldPersistSeconds; }
 
                 Matrix4x4 prevM = GUI.matrix;
                 GUIUtility.RotateAroundPivot(_steerAngleDeg, _rectWheel.center);
@@ -368,14 +336,14 @@ namespace BusGame.UI
             }
             else if (GameSettings.Current.steeringMode == SteeringInputMode.OnScreenButtons)
             {
-                if (DrawHoldBtn(_rectSteerL, "<<", _texDark, big: true)) _guiSteerDir = -1f;
-                if (DrawHoldBtn(_rectSteerR, ">>", _texDark, big: true)) _guiSteerDir = 1f;
+                if (HoldButton(_rectSteerL, "<<", _texDark, big: true)) { _steerHoldDir = -1f; _steerHoldTimer = HoldPersistSeconds; }
+                if (HoldButton(_rectSteerR, ">>", _texDark, big: true)) { _steerHoldDir = 1f; _steerHoldTimer = HoldPersistSeconds; }
             }
         }
 
         private void DrawPauseOrSettingsMenu()
         {
-            GUI.DrawTexture(new Rect(0f, 0f, RefW, RefH), MakeOverlayBg());
+            GUI.DrawTexture(new Rect(0f, 0f, RefW, RefH), _texOverlay);
             Rect card = new Rect(400f, 110f, 480f, 500f);
             GUI.DrawTexture(card, _texCard);
 
@@ -383,25 +351,25 @@ namespace BusGame.UI
             {
                 GUI.Label(new Rect(card.x, card.y + 22f, card.width, 46f), "PAUSED", _titleStyle);
 
-                if (DrawClickBtn(new Rect(card.x + 70f, card.y + 92f, 340f, 56f), "Resume Drive", _texGreen))
+                if (TapButton(new Rect(card.x + 70f, card.y + 92f, 340f, 56f), "Resume Drive", _texGreen))
                     _stateManager.SetState(GameState.Playing);
 
-                if (DrawClickBtn(new Rect(card.x + 70f, card.y + 162f, 340f, 52f), "Reset Bus to Nearest Road", _texBlue))
+                if (TapButton(new Rect(card.x + 70f, card.y + 162f, 340f, 52f), "Reset Bus to Nearest Road", _texBlue))
                 {
                     OnResetBusToRoadRequested?.Invoke();
                     _stateManager.SetState(GameState.Playing);
                 }
 
-                if (DrawClickBtn(new Rect(card.x + 70f, card.y + 228f, 340f, 52f), "Refill Diesel Tank", _texBlue))
+                if (TapButton(new Rect(card.x + 70f, card.y + 228f, 340f, 52f), "Refill Diesel Tank", _texBlue))
                 {
                     OnRefillFuelRequested?.Invoke();
                     _stateManager.SetState(GameState.Playing);
                 }
 
-                if (DrawClickBtn(new Rect(card.x + 70f, card.y + 294f, 340f, 52f), "Settings (Controls / Quality)", _texDark))
+                if (TapButton(new Rect(card.x + 70f, card.y + 294f, 340f, 52f), "Settings (Controls / Quality)", _texDark))
                     _showSettings = true;
 
-                if (DrawClickBtn(new Rect(card.x + 70f, card.y + 360f, 340f, 52f), "Change Map Location", _texAmber))
+                if (TapButton(new Rect(card.x + 70f, card.y + 360f, 340f, 52f), "Change Map Location", _texAmber))
                     _stateManager.SetState(GameState.LocationSelect);
             }
             else
@@ -409,79 +377,63 @@ namespace BusGame.UI
                 GUI.Label(new Rect(card.x, card.y + 22f, card.width, 46f), "SETTINGS", _titleStyle);
 
                 GUI.Label(new Rect(card.x + 20f, card.y + 88f, card.width - 40f, 28f), "Steering Controls", _labelStyle);
-                if (DrawClickBtn(new Rect(card.x + 36f, card.y + 122f, 128f, 48f), "Wheel",
+                if (TapButton(new Rect(card.x + 36f, card.y + 122f, 128f, 48f), "Wheel",
                     GameSettings.Current.steeringMode == SteeringInputMode.OnScreenWheel ? _texActive : _texDark))
                 { GameSettings.Current.steeringMode = SteeringInputMode.OnScreenWheel; GameSettings.Save(); }
-                if (DrawClickBtn(new Rect(card.x + 176f, card.y + 122f, 128f, 48f), "Buttons",
+                if (TapButton(new Rect(card.x + 176f, card.y + 122f, 128f, 48f), "Buttons",
                     GameSettings.Current.steeringMode == SteeringInputMode.OnScreenButtons ? _texActive : _texDark))
                 { GameSettings.Current.steeringMode = SteeringInputMode.OnScreenButtons; GameSettings.Save(); }
-                if (DrawClickBtn(new Rect(card.x + 316f, card.y + 122f, 128f, 48f), "Tilt",
+                if (TapButton(new Rect(card.x + 316f, card.y + 122f, 128f, 48f), "Tilt",
                     GameSettings.Current.steeringMode == SteeringInputMode.TiltAccelerometer ? _texActive : _texDark))
                 { GameSettings.Current.steeringMode = SteeringInputMode.TiltAccelerometer; GameSettings.Save(); }
 
                 GUI.Label(new Rect(card.x + 20f, card.y + 190f, card.width - 40f, 28f), "Graphics Quality", _labelStyle);
-                if (DrawClickBtn(new Rect(card.x + 36f, card.y + 224f, 128f, 48f), "Low (30)",
+                if (TapButton(new Rect(card.x + 36f, card.y + 224f, 128f, 48f), "Low (30)",
                     GameSettings.Current.qualityPreset == QualityPreset.Low ? _texActive : _texDark))
                 { OnQualityPresetChanged?.Invoke(QualityPreset.Low); GameSettings.Save(); }
-                if (DrawClickBtn(new Rect(card.x + 176f, card.y + 224f, 128f, 48f), "Med (30)",
+                if (TapButton(new Rect(card.x + 176f, card.y + 224f, 128f, 48f), "Med (30)",
                     GameSettings.Current.qualityPreset == QualityPreset.Medium ? _texActive : _texDark))
                 { OnQualityPresetChanged?.Invoke(QualityPreset.Medium); GameSettings.Save(); }
-                if (DrawClickBtn(new Rect(card.x + 316f, card.y + 224f, 128f, 48f), "High (60)",
+                if (TapButton(new Rect(card.x + 316f, card.y + 224f, 128f, 48f), "High (60)",
                     GameSettings.Current.qualityPreset == QualityPreset.High ? _texActive : _texDark))
                 { OnQualityPresetChanged?.Invoke(QualityPreset.High); GameSettings.Save(); }
 
-                if (DrawClickBtn(new Rect(card.x + 70f, card.y + 300f, 340f, 50f),
+                if (TapButton(new Rect(card.x + 70f, card.y + 300f, 340f, 50f),
                     $"Traffic Side: {(GameSettings.Current.rightHandTraffic ? "Right-Hand" : "Left-Hand")}", _texBlue))
                 {
                     GameSettings.Current.rightHandTraffic = !GameSettings.Current.rightHandTraffic;
                     GameSettings.Save();
                 }
 
-                if (DrawClickBtn(new Rect(card.x + 90f, card.y + 390f, 300f, 54f), "Back", _texGreen))
+                if (TapButton(new Rect(card.x + 90f, card.y + 390f, 300f, 54f), "Back", _texGreen))
                     _showSettings = false;
             }
         }
 
-        private bool DrawHoldBtn(Rect r, string label, Texture2D bg, bool big)
-        {
-            var s = new GUIStyle(big ? _bigBtnStyle : _btnStyle);
-            s.normal.background = bg;
-            s.hover.background = bg;
-            s.active.background = bg;
-            bool repeated = GUI.RepeatButton(r, label, s);
-            return repeated || CheckPointerInRect(r);
-        }
-
-        private bool CheckPointerInRect(Rect r)
-        {
-            Event e = Event.current;
-            if (e != null && (e.type == EventType.MouseDown || e.type == EventType.MouseDrag || (Input.GetMouseButton(0) && e.type == EventType.Repaint)))
-            {
-                if (r.Contains(e.mousePosition)) return true;
-            }
-            return false;
-        }
-
-        private void DrawStyledBox(Rect r, string label, Texture2D bg, bool big = false)
+        private bool TapButton(Rect r, string label, Texture2D bg)
         {
             GUI.DrawTexture(r, bg);
-            GUI.Label(r, label, big ? _bigBtnStyle : _btnStyle);
+            GUI.Label(r, label, _textStyle);
+            return GUI.Button(r, GUIContent.none, _invisibleBtnStyle);
         }
 
-        private bool DrawClickBtn(Rect r, string label, Texture2D bg)
+        private bool HoldButton(Rect r, string label, Texture2D bg, bool big)
         {
-            var s = new GUIStyle(_btnStyle);
-            s.normal.background = bg;
-            s.hover.background = bg;
-            s.active.background = bg;
-            return GUI.Button(r, label, s);
+            GUI.DrawTexture(r, bg);
+            GUI.Label(r, label, big ? _bigTextStyle : _textStyle);
+            return HoldInvisible(r);
         }
 
-        private Texture2D _overlayTex;
-        private Texture2D MakeOverlayBg()
+        private bool HoldInvisible(Rect r)
         {
-            if (_overlayTex == null) _overlayTex = MakeSolid(new Color(0f, 0f, 0f, 0.65f));
-            return _overlayTex;
+            bool held = GUI.RepeatButton(r, GUIContent.none, _invisibleBtnStyle);
+            Event e = Event.current;
+            if (e != null && (e.type == EventType.MouseDown || e.type == EventType.MouseDrag ||
+                (Input.GetMouseButton(0) && e.type == EventType.Repaint)))
+            {
+                if (r.Contains(e.mousePosition)) held = true;
+            }
+            return held;
         }
 
         private static Texture2D MakeSolid(Color col)
@@ -515,7 +467,7 @@ namespace BusGame.UI
                     bool topMark = inRim && dy > rOuter * 0.72f && Mathf.Abs(dx) < 10f;
 
                     if (topMark) px[y * size + x] = new Color(0.95f, 0.72f, 0.14f, 1f);
-                    else if (inRim || inHub || inSpoke || inBotSpoke) px[y * size + x] = new Color(0.16f, 0.19f, 0.24f, 0.92f);
+                    else if (inRim || inHub || inSpoke || inBotSpoke) px[y * size + x] = new Color(0.16f, 0.19f, 0.24f, 0.94f);
                     else px[y * size + x] = Color.clear;
                 }
             }
