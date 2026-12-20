@@ -94,7 +94,8 @@ namespace BusGame.UI
         public void RefreshPanelVisibility(GameState state)
         {
             if (_loginPanel != null) _loginPanel.SetActive(state == GameState.Login);
-            if (_locationPanel != null) _locationPanel.SetActive(state == GameState.LocationSelect);
+            // LocationSelect is rendered via NativeLocationSelectUI (IMGUI) for guaranteed Android touch reliability
+            if (_locationPanel != null) _locationPanel.SetActive(false);
             if (_hudPanel != null) _hudPanel.SetActive(state == GameState.Playing);
             if (_pausePanel != null) _pausePanel.SetActive(state == GameState.Paused);
             if (state != GameState.Paused && _settingsPanel != null) _settingsPanel.SetActive(false);
@@ -434,15 +435,17 @@ namespace BusGame.UI
                 es = esGo.AddComponent<EventSystem>();
             }
 
-            // Replace StandaloneInputModule with TouchSafeInputModule so Android touches
+            // Replace StandaloneInputModule immediately with TouchSafeInputModule so Android touches
             // never fail on missing InputManager axes in headless CI builds.
             var oldStandalone = es.GetComponent<StandaloneInputModule>();
-            if (oldStandalone != null) Destroy(oldStandalone);
+            if (oldStandalone != null) DestroyImmediate(oldStandalone);
 
             if (es.GetComponent<TouchSafeInputModule>() == null)
             {
                 es.gameObject.AddComponent<TouchSafeInputModule>();
             }
+            es.UpdateModules();
+            EventSystem.current = es;
         }
 
         private static Font GetDefaultFont()

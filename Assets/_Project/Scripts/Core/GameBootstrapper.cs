@@ -25,6 +25,7 @@ namespace BusGame.Core
         private PedestrianManager _pedestrianManager;
         private EnvironmentManager _environmentManager;
         private RuntimeUiBuilder _uiBuilder;
+        private NativeLocationSelectUI _nativeLocationUi;
 
         private BuiltBusRig _busRig;
         private BusCameraController _cameraController;
@@ -91,6 +92,8 @@ namespace BusGame.Core
                 // 6. UI
                 _uiBuilder = CreateChildManager<RuntimeUiBuilder>("RuntimeUiBuilder");
                 _uiBuilder.BuildAll(_stateManager, _busRig.Controller, _busRig.Input, _busRig.LightsAndDoors, _mapManager, _originShifter);
+                _nativeLocationUi = CreateChildManager<NativeLocationSelectUI>("NativeLocationSelectUI");
+                _nativeLocationUi.Initialize(_stateManager);
                 HookUiCallbacks();
 
                 // 7. Restore saved email session (or skip straight to LocationSelect while focusing on gameplay)
@@ -99,13 +102,17 @@ namespace BusGame.Core
                 {
                     await SaveLoginProfileAsync(restored);
                     var lastPos = await dataService.LoadLastPosition();
-                    _uiBuilder.SetResumeLastPositionAvailable(lastPos != null);
+                    bool hasPos = lastPos != null;
+                    _uiBuilder.SetResumeLastPositionAvailable(hasPos);
+                    _nativeLocationUi.SetResumeAvailable(hasPos);
                     _stateManager.SetState(GameState.LocationSelect);
                 }
                 else if (bypassLoginScreen)
                 {
                     var lastPos = await dataService.LoadLastPosition();
-                    _uiBuilder.SetResumeLastPositionAvailable(lastPos != null);
+                    bool hasPos = lastPos != null;
+                    _uiBuilder.SetResumeLastPositionAvailable(hasPos);
+                    _nativeLocationUi.SetResumeAvailable(hasPos);
                     _stateManager.SetState(GameState.LocationSelect);
                 }
                 else
@@ -147,7 +154,8 @@ namespace BusGame.Core
         private void HookUiCallbacks()
         {
             _uiBuilder.OnStartDriveRequested = (lat, lon) => StartWorldAt(lat, lon, 0f);
-            _uiBuilder.OnResumeLastPositionRequested = async () =>
+            _nativeLocationUi.OnStartDriveRequested = (lat, lon) => StartWorldAt(lat, lon, 0f);
+            System.Action resumeAction = async () =>
             {
                 if (ServiceLocator.TryGet<IDataService>(out var data))
                 {
@@ -160,6 +168,8 @@ namespace BusGame.Core
                 }
                 StartWorldAt(GameSettings.Current.defaultLat, GameSettings.Current.defaultLon, 0f);
             };
+            _uiBuilder.OnResumeLastPositionRequested = resumeAction;
+            _nativeLocationUi.OnResumeLastPositionRequested = resumeAction;
             _uiBuilder.OnResetBusToRoadRequested = SnapBusToNearestRoad;
             _uiBuilder.OnRefillFuelRequested = () => _busRig.Controller.RefillFuel();
             _uiBuilder.OnQualityPresetChanged = preset =>
@@ -179,19 +189,27 @@ namespace BusGame.Core
 
         private async void StartWorldAt(double lat, double lon, float headingY)
         {
-            _trafficManager.ClearAllTraffic();
-            _pedestrianManager.ClearAll();
-            _originShifter.ResetOrigin();
-
-            _busRig.Controller.ResetPhysicsAt(new Vector3(0f, 1.2f, 0f), Quaternion.Euler(0f, headingY, 0f));
-            _mapManager.Initialize(lat, lon, _busRig.Root.transform, _originShifter);
-            _stateManager.SetState(GameState.Playing);
-
-            // Brief wait for initial center tile roads to spawn, then place bus cleanly on road
-            await Task.Delay(1200);
-            if (this != null && _mapManager.LoadedTiles.Count > 0 && Mathf.Approximately(headingY, 0f))
+            try
             {
-                SnapBusToNearestRoad();
+                _trafficManager.ClearAllTraffic();
+                _pedestrianManager.ClearAll();
+                _originShifter.ResetOrigin();
+
+                _busRig.Controller.ResetPhysicsAt(new Vector3(0f, 1.2f, 0f), Quaternion.Euler(0f, headingY, 0f));
+                _mapManager.Initialize(lat, lon, _busRig.Root.transform, _originShifter);
+                _stateManager.SetState(GameState.Playing);
+
+                // Brief wait for initial center tile roads to spawn, then place bus cleanly on road
+                await Task.Delay(1200);
+                if (this != null && _mapManager.LoadedTiles.Count > 0 && Mathf.Approximately(headingY, 0f))
+                {
+                    SnapBusToNearestRoad();
+                }
+            }
+            catch (System.Exception ex)
+            {
+                _startupError = ex.ToString();
+                Debug.LogException(ex);
             }
         }
 
