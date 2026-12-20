@@ -23,55 +23,45 @@ namespace BusGame.Editor
         {
             EnsureFolders();
             EnsureUrpAsset();
-            EnsureAlwaysIncludedShaders();
+            EnsureShaderKeepMaterials();
             EnsureMainScene();
             AssetDatabase.SaveAssets();
             AssetDatabase.Refresh();
             Debug.Log("[SceneSetupTool] Main.unity and URP pipeline configured.");
         }
 
-        public static void EnsureAlwaysIncludedShaders()
+        /// <summary>
+        /// Saves lightweight material assets in Resources/ShaderKeep so Unity includes URP/Lit
+        /// and Particles/Unlit without adding them to m_AlwaysIncludedShaders (which explodes
+        /// shader variant compilation to 6+ hours on CI).
+        /// </summary>
+        public static void EnsureShaderKeepMaterials()
         {
-            string[] shaderNames =
+            string resDir = "Assets/_Project/Resources/ShaderKeep";
+            if (!Directory.Exists(resDir)) Directory.CreateDirectory(resDir);
+
+            CreateKeepMaterial(resDir + "/Keep_URP_Lit.mat", "Universal Render Pipeline/Lit", new Color(0.8f, 0.8f, 0.8f), transparent: false);
+            CreateKeepMaterial(resDir + "/Keep_URP_Lit_Transparent.mat", "Universal Render Pipeline/Lit", new Color(0.2f, 0.3f, 0.35f, 0.4f), transparent: true);
+            CreateKeepMaterial(resDir + "/Keep_URP_Particles.mat", "Universal Render Pipeline/Particles/Unlit", new Color(0.8f, 0.85f, 0.95f, 0.5f), transparent: true);
+            CreateKeepMaterial(resDir + "/Keep_Skybox_Procedural.mat", "Skybox/Procedural", Color.white, transparent: false);
+        }
+
+        private static void CreateKeepMaterial(string assetPath, string shaderName, Color color, bool transparent)
+        {
+            if (AssetDatabase.LoadAssetAtPath<Material>(assetPath) != null) return;
+            Shader sh = Shader.Find(shaderName);
+            if (sh == null) return;
+
+            Material m = new Material(sh);
+            if (m.HasProperty("_BaseColor")) m.SetColor("_BaseColor", color);
+            m.color = color;
+            m.enableInstancing = true;
+            if (transparent && m.HasProperty("_Surface"))
             {
-                "Universal Render Pipeline/Lit",
-                "Universal Render Pipeline/Simple Lit",
-                "Universal Render Pipeline/Particles/Unlit",
-                "Skybox/Procedural",
-                "Sprites/Default",
-                "UI/Default"
-            };
-
-            Object[] graphicsAssets = AssetDatabase.LoadAllAssetsAtPath("ProjectSettings/GraphicsSettings.asset");
-            if (graphicsAssets == null || graphicsAssets.Length == 0) return;
-
-            SerializedObject gs = new SerializedObject(graphicsAssets[0]);
-            SerializedProperty list = gs.FindProperty("m_AlwaysIncludedShaders");
-            if (list == null) return;
-
-            for (int i = 0; i < shaderNames.Length; i++)
-            {
-                Shader sh = Shader.Find(shaderNames[i]);
-                if (sh == null) continue;
-
-                bool exists = false;
-                for (int j = 0; j < list.arraySize; j++)
-                {
-                    if (list.GetArrayElementAtIndex(j).objectReferenceValue == sh)
-                    {
-                        exists = true;
-                        break;
-                    }
-                }
-                if (!exists)
-                {
-                    int idx = list.arraySize;
-                    list.InsertArrayElementAtIndex(idx);
-                    list.GetArrayElementAtIndex(idx).objectReferenceValue = sh;
-                }
+                m.SetFloat("_Surface", 1f);
+                m.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
             }
-
-            gs.ApplyModifiedProperties();
+            AssetDatabase.CreateAsset(m, assetPath);
         }
 
         public static void EnsureFolders()

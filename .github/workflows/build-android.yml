@@ -9,6 +9,7 @@ jobs:
   buildAndroidApk:
     name: Build BusGame.apk (Android ARM64)
     runs-on: ubuntu-latest
+    timeout-minutes: 35
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
