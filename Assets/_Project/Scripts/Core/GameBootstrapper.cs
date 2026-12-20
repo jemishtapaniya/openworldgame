@@ -192,6 +192,7 @@ namespace BusGame.Core
                 QualityPresetManager.ApplyPreset(preset, _mapManager, _trafficManager, _pedestrianManager);
             _uiBuilder.OnCycleWeatherRequested = () => _environmentManager.CycleWeather();
             _nativeHudUi.OnCycleWeatherRequested = () => _environmentManager.CycleWeather();
+            _nativeHudUi.BindTimePreset(() => _environmentManager.CycleTimePreset(), () => _environmentManager.TimePresetLabel);
             _uiBuilder.OnSignOutRequested = async () =>
             {
                 await PersistCurrentPositionAsync();

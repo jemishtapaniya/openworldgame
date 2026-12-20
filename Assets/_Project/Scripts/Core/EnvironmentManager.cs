@@ -60,6 +60,22 @@ namespace BusGame.Core
         public void SetTimeOfDay(float hour0To24)
         {
             timeOfDayHours = Mathf.Repeat(hour0To24, 24f);
+            UpdateDayNightLighting();
+            if (_reflectionProbe != null) _reflectionProbe.RenderProbe();
+        }
+
+        public string TimePresetLabel =>
+            (timeOfDayHours >= 6.5f && timeOfDayHours < 17f) ? "DAY" :
+            ((timeOfDayHours >= 17f && timeOfDayHours < 19.5f) ? "DUSK" : "NIGHT");
+
+        public void CycleTimePreset()
+        {
+            if (timeOfDayHours >= 6.5f && timeOfDayHours < 17f)
+                SetTimeOfDay(18.25f); // Sunset / Dusk
+            else if (timeOfDayHours >= 17f && timeOfDayHours < 19.5f)
+                SetTimeOfDay(22.5f);  // Night (streetlights ON!)
+            else
+                SetTimeOfDay(10.5f);  // Crisp morning Day
         }
 
         public void SetWeather(WeatherType weather)
@@ -96,8 +112,10 @@ namespace BusGame.Core
             if (skyShader != null)
             {
                 _proceduralSky = new Material(skyShader);
-                _proceduralSky.SetFloat("_SunSize", 0.032f);
-                _proceduralSky.SetFloat("_AtmosphereThickness", 1.15f);
+                _proceduralSky.SetFloat("_SunSize", 0.024f);
+                _proceduralSky.SetFloat("_AtmosphereThickness", 0.72f);
+                if (_proceduralSky.HasProperty("_GroundColor"))
+                    _proceduralSky.SetColor("_GroundColor", new Color(0.38f, 0.38f, 0.40f));
                 RenderSettings.skybox = _proceduralSky;
             }
 
@@ -250,8 +268,10 @@ namespace BusGame.Core
 
             if (_proceduralSky != null)
             {
-                _proceduralSky.SetFloat("_Exposure", Mathf.Lerp(0.28f, 1.15f, dayFactor) * Mathf.Lerp(1f, 0.65f, _rainBlend));
-                _proceduralSky.SetColor("_SkyTint", Color.Lerp(new Color(0.12f, 0.16f, 0.28f), new Color(0.45f, 0.62f, 0.84f), dayFactor));
+                _proceduralSky.SetFloat("_Exposure", Mathf.Lerp(0.20f, 1.08f, dayFactor) * Mathf.Lerp(1f, 0.65f, _rainBlend));
+                _proceduralSky.SetColor("_SkyTint", Color.Lerp(new Color(0.10f, 0.14f, 0.26f), new Color(0.38f, 0.56f, 0.85f), dayFactor));
+                if (_proceduralSky.HasProperty("_GroundColor"))
+                    _proceduralSky.SetColor("_GroundColor", Color.Lerp(new Color(0.05f, 0.06f, 0.09f), new Color(0.38f, 0.38f, 0.40f), dayFactor));
             }
 
             if (_mapManager?.Materials != null)

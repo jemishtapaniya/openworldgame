@@ -224,6 +224,35 @@ namespace BusGame.Vehicle
             // Positioned just in front of driver eyes so camera sees clearly over steering wheel & dashboard
             cabinCamAnchor.transform.localPosition = new Vector3(-0.66f, 2.06f, 4.62f);
 
+            // Load real Quaternius Bus.fbx exterior shell if present in Resources/Models/Bus
+            GameObject fbxBus = UnityCompat.InstantiateNormalizedModel("Models/Bus", visual.transform, 11.2f);
+            if (fbxBus != null)
+            {
+                fbxBus.transform.localPosition += new Vector3(0f, 0.08f, 0f);
+                Renderer[] fbxRends = fbxBus.GetComponentsInChildren<Renderer>(true);
+                for (int i = 0; i < fbxRends.Length; i++) allRenderers.Add(fbxRends[i]);
+
+                // Keep interior floor collider + driver/lights/doors/wheels, hide boxy duplicate outer walls
+                for (int i = 0; i < visual.transform.childCount; i++)
+                {
+                    Transform ch = visual.transform.GetChild(i);
+                    string n = ch.name;
+                    bool keepVisible =
+                        n == "Bus_FBX" || n == "SteeringWheelPivot" ||
+                        n.StartsWith("DriverSeat") || n.StartsWith("Dashboard") ||
+                        n.StartsWith("Headlight") || n.StartsWith("BrakeLight") ||
+                        n.StartsWith("ReverseLight") || n.StartsWith("Ind") ||
+                        n.StartsWith("HeadSpot") || n == "CabinDomeLight" ||
+                        n.StartsWith("WheelVis_") || n.StartsWith("FrontDoorLeaf") ||
+                        n == "DriverSeatAnchor" || n == "CabinCameraAnchor";
+                    if (!keepVisible)
+                    {
+                        Renderer r = ch.GetComponent<Renderer>();
+                        if (r != null) r.enabled = false;
+                    }
+                }
+            }
+
             // LODGroup
             LODGroup lodGroup = root.AddComponent<LODGroup>();
             lodGroup.SetLODs(new[] { new LOD(0.02f, allRenderers.ToArray()) });
@@ -251,6 +280,7 @@ namespace BusGame.Vehicle
                 lights);
 
             BusAudioController audio = root.AddComponent<BusAudioController>();
+            root.AddComponent<BusCrashFeedback>();
 
             return new BuiltBusRig
             {

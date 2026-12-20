@@ -32,3 +32,7 @@
 # OS files
 .DS_Store
 Thumbs.db
+
+# Ignore raw .blend source files so headless Linux CI builds never fail looking for Blender
+*.blend
+*.blend1

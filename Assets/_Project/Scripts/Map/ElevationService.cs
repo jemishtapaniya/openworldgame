@@ -93,8 +93,33 @@ namespace BusGame.Map
                 for (int i = 0; i < total; i++)
                 {
                     // Clamp extreme spikes and normalize relative to session origin elevation
-                    rawElevations[i] = Mathf.Clamp(rawElevations[i] - _originElevationMeters, -120f, 350f);
+                    rawElevations[i] = Mathf.Clamp(rawElevations[i] - _originElevationMeters, -40f, 40f);
                 }
+                // Apply a light 3x3 smoothing pass so city roads never have jagged SRTM noise spikes or hills
+                float[] smoothed = new float[total];
+                for (int gz = 0; gz < GridResolution; gz++)
+                {
+                    for (int gx = 0; gx < GridResolution; gx++)
+                    {
+                        float sum = 0f;
+                        int cnt = 0;
+                        for (int dz = -1; dz <= 1; dz++)
+                        {
+                            for (int dx = -1; dx <= 1; dx++)
+                            {
+                                int nx = gx + dx;
+                                int nz = gz + dz;
+                                if (nx >= 0 && nx < GridResolution && nz >= 0 && nz < GridResolution)
+                                {
+                                    sum += rawElevations[nz * GridResolution + nx];
+                                    cnt++;
+                                }
+                            }
+                        }
+                        smoothed[gz * GridResolution + gx] = sum / Mathf.Max(1, cnt);
+                    }
+                }
+                rawElevations = smoothed;
             }
 
             var grid = new ElevationGridData

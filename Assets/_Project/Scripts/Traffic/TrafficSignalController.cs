@@ -42,19 +42,23 @@ namespace BusGame.Traffic
             Shader lit = UnityCompat.FindLitShader();
             Material poleMat = UnityCompat.CreateSafeLitMaterial(new Color(0.22f, 0.24f, 0.26f), 0.2f, 0f, instancing: true);
 
-            GameObject pole = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
-            pole.transform.SetParent(transform, false);
-            pole.transform.localPosition = new Vector3(0f, 2.6f, 0f);
-            pole.transform.localScale = new Vector3(0.18f, 2.6f, 0.18f);
-            Destroy(pole.GetComponent<Collider>());
-            pole.GetComponent<Renderer>().sharedMaterial = poleMat;
+            GameObject fbxPole = UnityCompat.InstantiateNormalizedModel("Models/TrafficLight", transform, 5.4f, matchHeight: true);
+            if (fbxPole == null)
+            {
+                GameObject pole = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+                pole.transform.SetParent(transform, false);
+                pole.transform.localPosition = new Vector3(0f, 2.6f, 0f);
+                pole.transform.localScale = new Vector3(0.18f, 2.6f, 0.18f);
+                Destroy(pole.GetComponent<Collider>());
+                pole.GetComponent<Renderer>().sharedMaterial = poleMat;
 
-            GameObject box = GameObject.CreatePrimitive(PrimitiveType.Cube);
-            box.transform.SetParent(transform, false);
-            box.transform.localPosition = new Vector3(0f, 4.9f, 0f);
-            box.transform.localScale = new Vector3(0.45f, 0.9f, 0.45f);
-            Destroy(box.GetComponent<Collider>());
-            box.GetComponent<Renderer>().sharedMaterial = poleMat;
+                GameObject box = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                box.transform.SetParent(transform, false);
+                box.transform.localPosition = new Vector3(0f, 4.9f, 0f);
+                box.transform.localScale = new Vector3(0.45f, 0.9f, 0.45f);
+                Destroy(box.GetComponent<Collider>());
+                box.GetComponent<Renderer>().sharedMaterial = poleMat;
+            }
 
             _nsLampRenderer = CreateLamp("LampNS", new Vector3(0f, 4.9f, 0.24f), new Vector3(0.28f, 0.28f, 0.05f), lit);
             _ewLampRenderer = CreateLamp("LampEW", new Vector3(0.24f, 4.9f, 0f), new Vector3(0.05f, 0.28f, 0.28f), lit);

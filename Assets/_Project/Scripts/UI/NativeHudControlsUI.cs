@@ -24,7 +24,15 @@ namespace BusGame.UI
         public Action OnResetBusToRoadRequested;
         public Action OnRefillFuelRequested;
         public Action OnCycleWeatherRequested;
+        public Action OnCycleTimePresetRequested;
         public Action<QualityPreset> OnQualityPresetChanged;
+        private Func<string> _getTimeLabel;
+
+        public void BindTimePreset(Action onCycle, Func<string> getLabel)
+        {
+            OnCycleTimePresetRequested = onCycle;
+            _getTimeLabel = getLabel;
+        }
 
         private bool _showSettings;
         private bool _cruiseActive;
@@ -97,6 +105,7 @@ namespace BusGame.UI
         private readonly Rect _rectCruise = new Rect(1068f, 278f, 56f, 56f);
         private readonly Rect _rectDoor = new Rect(1196f, 278f, 56f, 56f);
         private readonly Rect _rectGearCycle = new Rect(1132f, 278f, 56f, 56f);
+        private readonly Rect _rectTime = new Rect(1004f, 214f, 56f, 56f);
 
         // Bottom-right D / R switch + metallic slotted pedals
         private readonly Rect _rectGearD = new Rect(1108f, 404f, 64f, 48f);
@@ -358,6 +367,11 @@ namespace BusGame.UI
                 (_camera.CurrentMode == BusCameraMode.ChaseView ? "3/4" :
                 (_camera.CurrentMode == BusCameraMode.CabinView ? "CAB" : "FREE"));
 
+            string timeLabel = _getTimeLabel != null ? _getTimeLabel() : "DAY";
+            bool isNight = timeLabel == "NIGHT";
+            if (CircleTap(_rectTime, timeLabel, isNight ? _texCircleBlue : _texCircleDark))
+                OnCycleTimePresetRequested?.Invoke();
+
             if (CircleTap(_rectPark, "(P)", parkOn ? _texCircleRed : _texCircleDark)) _input?.ToggleHandbrake();
             if (CircleTap(_rectSky, "SKY", _texCircleDark)) OnCycleWeatherRequested?.Invoke();
             if (CircleTap(_rectCam, camLabel, _texCircleDark)) _camera?.CycleCameraMode();
@@ -409,8 +423,14 @@ namespace BusGame.UI
                 if (HoldInvisible(leftHalf)) { _steerHoldDir = -1f; _steerHoldTimer = HoldPersistSeconds; }
                 else if (HoldInvisible(rightHalf)) { _steerHoldDir = 1f; _steerHoldTimer = HoldPersistSeconds; }
 
+                // Rotate strictly around _rectWheel.center in the active virtual 1280x720 GUI.matrix
+                // (GUIUtility.RotateAroundPivot ignores the outer matrix scale/offset and makes the wheel fly!)
                 Matrix4x4 prevM = GUI.matrix;
-                GUIUtility.RotateAroundPivot(_steerAngleDeg, _rectWheel.center);
+                Vector3 pivot = new Vector3(_rectWheel.center.x, _rectWheel.center.y, 0f);
+                GUI.matrix = prevM
+                    * Matrix4x4.Translate(pivot)
+                    * Matrix4x4.Rotate(Quaternion.Euler(0f, 0f, _steerAngleDeg))
+                    * Matrix4x4.Translate(-pivot);
                 GUI.DrawTexture(_rectWheel, _texWheel);
                 GUI.matrix = prevM;
             }

@@ -41,6 +41,13 @@ namespace BusGame.Vehicle
         private float _chaseIdleTimer;
         private float _freeYaw = 25f;
         private float _freePitch = 18f;
+        private Vector3 _chaseVelRef;
+        private float _shakeIntensity;
+
+        public void AddImpactShake(float amount)
+        {
+            _shakeIntensity = Mathf.Clamp01(Mathf.Max(_shakeIntensity, amount));
+        }
 
         public BusCameraMode CurrentMode => _mode;
 
@@ -110,6 +117,12 @@ namespace BusGame.Vehicle
                 case BusCameraMode.FreeView:
                     UpdateFreeView();
                     break;
+            }
+
+            if (_shakeIntensity > 0.005f)
+            {
+                transform.position += Random.insideUnitSphere * (_shakeIntensity * 0.35f);
+                _shakeIntensity = Mathf.MoveTowards(_shakeIntensity, 0f, Time.deltaTime * 2.8f);
             }
         }
 
@@ -195,10 +208,12 @@ namespace BusGame.Vehicle
 
         private void UpdateChaseView()
         {
+            float dt = Mathf.Min(Time.deltaTime, 0.05f);
             if (_chaseIdleTimer > 3.2f)
             {
-                _chaseYawOffset = Mathf.Lerp(_chaseYawOffset, 0f, Time.deltaTime * 2.5f);
-                _chasePitchOffset = Mathf.Lerp(_chasePitchOffset, 0f, Time.deltaTime * 2.5f);
+                float recenterBlend = 1f - Mathf.Exp(-3.0f * dt);
+                _chaseYawOffset = Mathf.Lerp(_chaseYawOffset, 0f, recenterBlend);
+                _chasePitchOffset = Mathf.Lerp(_chasePitchOffset, 0f, recenterBlend);
             }
 
             Vector3 flatForward = targetBus.forward;
@@ -209,16 +224,17 @@ namespace BusGame.Vehicle
             Quaternion orbit = Quaternion.Euler(_chasePitchOffset, _chaseYawOffset, 0f);
             Vector3 desiredDir = orbit * flatForward;
             Vector3 desiredPos = targetBus.position - desiredDir * chaseDistance + Vector3.up * chaseHeight;
-            transform.position = Vector3.Lerp(transform.position, desiredPos, Time.deltaTime * chaseFollowDamping);
+            transform.position = Vector3.SmoothDamp(transform.position, desiredPos, ref _chaseVelRef, 0.14f, Mathf.Infinity, dt);
 
             Vector3 lookTarget = targetBus.position + Vector3.up * 2.1f + desiredDir * 3.5f;
             Quaternion desiredRot = Quaternion.LookRotation(lookTarget - transform.position, Vector3.up);
-            transform.rotation = Quaternion.Slerp(transform.rotation, desiredRot, Time.deltaTime * (chaseFollowDamping + 2f));
+            float rotBlend = 1f - Mathf.Exp(-10.0f * dt);
+            transform.rotation = Quaternion.Slerp(transform.rotation, desiredRot, rotBlend);
 
             if (_cam != null && busController != null)
             {
-                float targetFov = Mathf.Lerp(58f, 72f, Mathf.Clamp01(busController.SpeedKmh / 90f));
-                _cam.fieldOfView = Mathf.Lerp(_cam.fieldOfView, targetFov, Time.deltaTime * 4f);
+                float targetFov = Mathf.Lerp(58f, 70f, Mathf.Clamp01(busController.SpeedKmh / 90f));
+                _cam.fieldOfView = Mathf.Lerp(_cam.fieldOfView, targetFov, 1f - Mathf.Exp(-5.0f * dt));
             }
         }
 

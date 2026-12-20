@@ -311,17 +311,22 @@ namespace BusGame.Traffic
 
             if (type == TrafficVehicleType.Bike)
             {
-                TrafficMeshBuilder.BuildBike(ai.transform, bodyMat, darkMat, rimMat, headMat, tailMat);
+                if (UnityCompat.InstantiateNormalizedModel("Models/Bicycle", ai.transform, 1.95f) == null)
+                    TrafficMeshBuilder.BuildBike(ai.transform, bodyMat, darkMat, rimMat, headMat, tailMat);
                 if (col != null) { col.center = new Vector3(0f, 0.7f, 0f); col.size = new Vector3(0.6f, 1.3f, 2.0f); }
             }
             else if (type == TrafficVehicleType.Truck)
             {
-                TrafficMeshBuilder.BuildTruck(ai.transform, bodyMat, glassMat, darkMat, rimMat, headMat, tailMat);
-                if (col != null) { col.center = new Vector3(0f, 1.5f, 0f); col.size = new Vector3(2.35f, 2.6f, 7.0f); }
+                string truckModel = Random.value > 0.5f ? "Models/Ambulance" : "Models/SchoolBus";
+                float truckLen = truckModel.EndsWith("SchoolBus") ? 8.2f : 5.6f;
+                if (UnityCompat.InstantiateNormalizedModel(truckModel, ai.transform, truckLen) == null)
+                    TrafficMeshBuilder.BuildTruck(ai.transform, bodyMat, glassMat, darkMat, rimMat, headMat, tailMat);
+                if (col != null) { col.center = new Vector3(0f, 1.5f, 0f); col.size = new Vector3(2.35f, 2.6f, truckLen * 0.92f); }
             }
             else
             {
-                TrafficMeshBuilder.BuildCar(ai.transform, bodyMat, glassMat, darkMat, rimMat, headMat, tailMat);
+                if (UnityCompat.InstantiateNormalizedModel("Models/Taxi", ai.transform, 4.45f) == null)
+                    TrafficMeshBuilder.BuildCar(ai.transform, bodyMat, glassMat, darkMat, rimMat, headMat, tailMat);
                 if (col != null) { col.center = new Vector3(0f, 0.75f, 0f); col.size = new Vector3(1.82f, 1.4f, 4.2f); }
             }
         }
