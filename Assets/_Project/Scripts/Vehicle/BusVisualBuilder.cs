@@ -77,8 +77,29 @@ namespace BusGame.Vehicle
 
             AddPart(visual.transform, "RearBumper", PrimitiveType.Cube, new Vector3(0f, 0.62f, -5.74f), new Vector3(2.50f, 0.30f, 0.24f), darkTrimMat, true, allRenderers);
             AddPart(visual.transform, "RearPanel", PrimitiveType.Cube, new Vector3(0f, 1.85f, -5.68f), new Vector3(2.48f, 2.15f, 0.14f), bodyPaintMat, true, allRenderers);
-            AddPart(visual.transform, "RearVents", PrimitiveType.Cube, new Vector3(0f, 1.28f, -5.76f), new Vector3(1.52f, 0.52f, 0.04f), darkTrimMat, false, allRenderers);
-            AddPart(visual.transform, "RearSpoiler", PrimitiveType.Cube, new Vector3(0f, 3.08f, -5.72f), new Vector3(2.48f, 0.14f, 0.28f), stripeMat, false, allRenderers);
+            // Luxury rear smoked glass window + chrome waist trim + center LED brake bar
+            AddPart(visual.transform, "RearWindowFrame", PrimitiveType.Cube, new Vector3(0f, 2.26f, -5.76f), new Vector3(2.04f, 0.96f, 0.04f), darkTrimMat, false, allRenderers);
+            AddPart(visual.transform, "RearSmokedGlass", PrimitiveType.Cube, new Vector3(0f, 2.26f, -5.78f), new Vector3(1.88f, 0.82f, 0.03f), MakeMat(new Color(0.06f, 0.10f, 0.14f), 0.94f, 0.25f), false, allRenderers);
+            AddPart(visual.transform, "RearChromeTrim", PrimitiveType.Cube, new Vector3(0f, 1.72f, -5.76f), new Vector3(2.46f, 0.07f, 0.04f), rimMat, false, allRenderers);
+            AddPart(visual.transform, "RearGoldStripe", PrimitiveType.Cube, new Vector3(0f, 1.62f, -5.76f), new Vector3(2.46f, 0.10f, 0.04f), stripeMat, false, allRenderers);
+            AddPart(visual.transform, "RearVents", PrimitiveType.Cube, new Vector3(0f, 1.18f, -5.76f), new Vector3(1.42f, 0.42f, 0.04f), darkTrimMat, false, allRenderers);
+            AddPart(visual.transform, "RearVentSlats1", PrimitiveType.Cube, new Vector3(0f, 1.28f, -5.79f), new Vector3(1.32f, 0.04f, 0.02f), rimMat, false, allRenderers);
+            AddPart(visual.transform, "RearVentSlats2", PrimitiveType.Cube, new Vector3(0f, 1.18f, -5.79f), new Vector3(1.32f, 0.04f, 0.02f), rimMat, false, allRenderers);
+            AddPart(visual.transform, "RearVentSlats3", PrimitiveType.Cube, new Vector3(0f, 1.08f, -5.79f), new Vector3(1.32f, 0.04f, 0.02f), rimMat, false, allRenderers);
+            AddPart(visual.transform, "RearLicensePlate", PrimitiveType.Cube, new Vector3(0f, 0.80f, -5.79f), new Vector3(0.56f, 0.14f, 0.03f), roofWhiteMat, false, allRenderers);
+            AddPart(visual.transform, "RearCenterBrakeBar", PrimitiveType.Cube, new Vector3(0f, 2.94f, -5.79f), new Vector3(0.78f, 0.08f, 0.04f), MakeEmissiveMat(new Color(0.6f, 0.05f, 0.05f), new Color(1f, 0.10f, 0.06f) * 2.2f), false, allRenderers);
+            AddPart(visual.transform, "RearSpoiler", PrimitiveType.Cube, new Vector3(0f, 3.08f, -5.74f), new Vector3(2.48f, 0.14f, 0.30f), stripeMat, false, allRenderers);
+            // Twin chrome exhaust tailpipes & rear mudflaps
+            AddPart(visual.transform, "ExhaustL", PrimitiveType.Cylinder, new Vector3(-0.68f, 0.44f, -5.80f), new Vector3(0.11f, 0.16f, 0.11f), rimMat, false, allRenderers, Quaternion.Euler(90f, 0f, 0f));
+            AddPart(visual.transform, "ExhaustR", PrimitiveType.Cylinder, new Vector3(-0.52f, 0.44f, -5.80f), new Vector3(0.11f, 0.16f, 0.11f), rimMat, false, allRenderers, Quaternion.Euler(90f, 0f, 0f));
+            AddPart(visual.transform, "MudflapRL", PrimitiveType.Cube, new Vector3(-1.02f, 0.38f, -3.28f), new Vector3(0.52f, 0.40f, 0.04f), darkTrimMat, false, allRenderers);
+            AddPart(visual.transform, "MudflapRR", PrimitiveType.Cube, new Vector3( 1.02f, 0.38f, -3.28f), new Vector3(0.52f, 0.40f, 0.04f), darkTrimMat, false, allRenderers);
+            // Roof corner clearance markers
+            Material redMarker = MakeEmissiveMat(new Color(0.8f, 0.08f, 0.06f), new Color(1f, 0.12f, 0.06f) * 2.0f);
+            AddPart(visual.transform, "RoofMarkerRL", PrimitiveType.Cube, new Vector3(-1.08f, 3.08f, -5.89f), new Vector3(0.16f, 0.08f, 0.04f), redMarker, false, allRenderers);
+            AddPart(visual.transform, "RoofMarkerRR", PrimitiveType.Cube, new Vector3( 1.08f, 3.08f, -5.89f), new Vector3(0.16f, 0.08f, 0.04f), redMarker, false, allRenderers);
+            AddPart(visual.transform, "SideSkirtChromeL", PrimitiveType.Cube, new Vector3(-1.27f, 0.72f, 0.2f), new Vector3(0.02f, 0.06f, 10.6f), rimMat, false, allRenderers);
+            AddPart(visual.transform, "SideSkirtChromeR", PrimitiveType.Cube, new Vector3( 1.27f, 0.72f, 0.2f), new Vector3(0.02f, 0.06f, 10.6f), rimMat, false, allRenderers);
 
             // Roof + twin sculpted AC pods
             AddPart(visual.transform, "Roof", PrimitiveType.Cube, new Vector3(0f, 3.08f, 0f), new Vector3(2.50f, 0.14f, 11.15f), roofWhiteMat, true, allRenderers);

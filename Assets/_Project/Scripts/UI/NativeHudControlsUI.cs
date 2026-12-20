@@ -310,9 +310,20 @@ namespace BusGame.UI
             GUI.matrix = Matrix4x4.TRS(new Vector3(offX, offY, 0f), Quaternion.identity, new Vector3(scale, scale, 1f));
 
             if (_stateManager.CurrentState == GameState.Playing)
-                DrawBussidHud();
+            {
+                try
+                {
+                    DrawBussidHud();
+                }
+                catch (Exception ex)
+                {
+                    GUI.Label(new Rect(200f, 20f, 700f, 80f), "HUD Err: " + ex.Message, _smallTextStyle);
+                }
+            }
             else
+            {
                 DrawPauseOrSettingsMenu();
+            }
 
             GUI.matrix = prev;
         }
@@ -498,14 +509,19 @@ namespace BusGame.UI
 
         private bool HoldInvisible(Rect r)
         {
-            bool held = GUI.RepeatButton(r, GUIContent.none, _invisibleBtnStyle);
+            // NEVER call GUI.RepeatButton (stripped/throws on this Unity Android IL2CPP build, stopping all controls after H1 from drawing!).
+            // Use pure GUI.Button + Event.current pointer tracking instead.
+            bool pressed = GUI.Button(r, GUIContent.none, _invisibleBtnStyle);
             Event e = Event.current;
-            if (e != null && (e.type == EventType.MouseDown || e.type == EventType.MouseDrag ||
-                (Input.GetMouseButton(0) && e.type == EventType.Repaint)))
+            if (e != null && r.Contains(e.mousePosition))
             {
-                if (r.Contains(e.mousePosition)) held = true;
+                if (e.type == EventType.MouseDown || e.type == EventType.MouseDrag ||
+                    (Input.GetMouseButton(0) && e.type == EventType.Repaint))
+                {
+                    pressed = true;
+                }
             }
-            return held;
+            return pressed;
         }
 
         private static Texture2D MakeSolid(Color col)
