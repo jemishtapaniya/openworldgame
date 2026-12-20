@@ -30,6 +30,7 @@ namespace BusGame.Core
         private BusCameraController _cameraController;
         private float _savePositionTimer;
         private string _startupError;
+        [SerializeField] private bool bypassLoginScreen = true;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         private static void AutoCreateIfMissing()
@@ -92,11 +93,17 @@ namespace BusGame.Core
                 _uiBuilder.BuildAll(_stateManager, _busRig.Controller, _busRig.Input, _busRig.LightsAndDoors, _mapManager, _originShifter);
                 HookUiCallbacks();
 
-                // 7. Restore saved email session
+                // 7. Restore saved email session (or skip straight to LocationSelect while focusing on gameplay)
                 AuthSession restored = await authService.RestoreSessionAsync();
                 if (restored != null && restored.IsValid())
                 {
                     await SaveLoginProfileAsync(restored);
+                    var lastPos = await dataService.LoadLastPosition();
+                    _uiBuilder.SetResumeLastPositionAvailable(lastPos != null);
+                    _stateManager.SetState(GameState.LocationSelect);
+                }
+                else if (bypassLoginScreen)
+                {
                     var lastPos = await dataService.LoadLastPosition();
                     _uiBuilder.SetResumeLastPositionAvailable(lastPos != null);
                     _stateManager.SetState(GameState.LocationSelect);
