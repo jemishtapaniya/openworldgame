@@ -221,7 +221,8 @@ namespace BusGame.Vehicle
 
             GameObject cabinCamAnchor = new GameObject("CabinCameraAnchor");
             cabinCamAnchor.transform.SetParent(visual.transform, false);
-            cabinCamAnchor.transform.localPosition = new Vector3(-0.66f, 2.02f, 4.44f);
+            // Positioned just in front of driver eyes so camera sees clearly over steering wheel & dashboard
+            cabinCamAnchor.transform.localPosition = new Vector3(-0.66f, 2.06f, 4.62f);
 
             // LODGroup
             LODGroup lodGroup = root.AddComponent<LODGroup>();

@@ -341,7 +341,9 @@ namespace BusGame.UI
             bool doorOn = _lights != null && _lights.DoorsOpen;
             bool parkOn = _bus != null && _bus.IsHandbrakeOn;
 
-            if (CircleTap(_rectLit, "LIT", litOn ? _texCircleBlue : _texCircleDark)) _input?.TriggerHeadlights();
+            string litLabel = _lights != null ? _lights.HeadlightLabel : "LIT";
+            if (CircleTap(_rectLit, litLabel, litOn ? (_lights != null && _lights.CurrentHeadlightMode == HeadlightMode.HighBeam ? _texCircleAmber : _texCircleBlue) : _texCircleDark))
+                _input?.TriggerHeadlights();
             if (CircleTap(_rectHazard, "/!\\", hazOn ? _texCircleAmber : _texCircleDark)) _input?.TriggerHazard();
 
             if (CircleHold(_rectHorn1, "H1", _texCircleDark)) _hornHoldTimer = HoldPersistSeconds;

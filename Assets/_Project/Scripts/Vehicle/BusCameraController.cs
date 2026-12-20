@@ -186,7 +186,11 @@ namespace BusGame.Vehicle
                 Quaternion lookRot = Quaternion.Euler(_cabinPitch, _cabinYaw + steerLook, 0f);
                 transform.rotation = cabinCameraAnchor.rotation * lookRot;
             }
-            if (_cam != null) _cam.fieldOfView = Mathf.Lerp(_cam.fieldOfView, 68f, Time.deltaTime * 6f);
+            if (_cam != null)
+            {
+                _cam.nearClipPlane = 0.08f;
+                _cam.fieldOfView = Mathf.Lerp(_cam.fieldOfView, 72f, Time.deltaTime * 6f);
+            }
         }
 
         private void UpdateChaseView()

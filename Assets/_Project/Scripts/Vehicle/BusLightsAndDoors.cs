@@ -15,6 +15,13 @@ namespace BusGame.Vehicle
     /// Controls exterior headlights, brake lights, reverse lights, blinking turn indicators,
     /// interior dome light, and animated folding/sliding passenger doors.
     /// </summary>
+    public enum HeadlightMode
+    {
+        Off = 0,
+        LowBeam = 1,
+        HighBeam = 2
+    }
+
     public class BusLightsAndDoors : MonoBehaviour
     {
         [Header("Lights & Renderers")]
@@ -33,7 +40,7 @@ namespace BusGame.Vehicle
         [SerializeField] private float doorAnimSpeed = 2.8f;
 
         private BusInputProvider _input;
-        private bool _headlightsOn;
+        private HeadlightMode _headlightMode = HeadlightMode.Off;
         private bool _brakeOn;
         private bool _reverseOn;
         private bool _doorsOpen;
@@ -46,7 +53,9 @@ namespace BusGame.Vehicle
         private Vector3 _doorBClosedPos;
         private bool _doorsInitialized;
 
-        public bool HeadlightsOn => _headlightsOn;
+        public bool HeadlightsOn => _headlightMode != HeadlightMode.Off;
+        public HeadlightMode CurrentHeadlightMode => _headlightMode;
+        public string HeadlightLabel => _headlightMode == HeadlightMode.Off ? "LIT" : (_headlightMode == HeadlightMode.LowBeam ? "LOW" : "HIGH");
         public bool DoorsOpen => _doorsOpen;
         public IndicatorState Indicators => _indicatorState;
         public bool IndicatorBlinkOn => _blinkPhase;
@@ -108,16 +117,26 @@ namespace BusGame.Vehicle
 
         public void ToggleHeadlights()
         {
-            _headlightsOn = !_headlightsOn;
+            _headlightMode = (HeadlightMode)(((int)_headlightMode + 1) % 3);
+            bool on = _headlightMode != HeadlightMode.Off;
+            bool high = _headlightMode == HeadlightMode.HighBeam;
+
             if (headlightSpots != null)
             {
                 for (int i = 0; i < headlightSpots.Length; i++)
                 {
-                    if (headlightSpots[i] != null) headlightSpots[i].enabled = _headlightsOn;
+                    if (headlightSpots[i] == null) continue;
+                    headlightSpots[i].enabled = on;
+                    headlightSpots[i].range = high ? 125f : 72f;
+                    headlightSpots[i].intensity = high ? 15f : 8f;
+                    headlightSpots[i].spotAngle = high ? 74f : 58f;
                 }
             }
-            if (cabinDomeLight != null) cabinDomeLight.enabled = _headlightsOn || _doorsOpen;
-            SetEmissive(headlightMeshes, _headlightsOn, new Color(1f, 0.96f, 0.85f) * 2.5f);
+            if (cabinDomeLight != null) cabinDomeLight.enabled = on || _doorsOpen;
+            SetEmissive(headlightMeshes, on,
+                onBase: new Color(1f, 0.98f, 0.90f),
+                offBase: new Color(0.76f, 0.78f, 0.80f),
+                emission: new Color(1f, 0.96f, 0.85f) * (high ? 4.5f : 2.8f));
         }
 
         public void ToggleLeftIndicator()
@@ -141,7 +160,7 @@ namespace BusGame.Vehicle
         public void ToggleDoors()
         {
             _doorsOpen = !_doorsOpen;
-            if (cabinDomeLight != null) cabinDomeLight.enabled = _headlightsOn || _doorsOpen;
+            if (cabinDomeLight != null) cabinDomeLight.enabled = HeadlightsOn || _doorsOpen;
             OnDoorsToggled?.Invoke(_doorsOpen);
         }
 

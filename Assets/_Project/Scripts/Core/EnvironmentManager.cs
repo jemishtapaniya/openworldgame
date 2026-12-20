@@ -45,6 +45,7 @@ namespace BusGame.Core
 
         public float TimeOfDayHours => timeOfDayHours;
         public WeatherType CurrentWeather => currentWeather;
+        public static float CurrentNightFactor { get; private set; }
 
         public void Initialize(MapChunkManager mapManager, Transform followTarget)
         {
@@ -234,6 +235,7 @@ namespace BusGame.Core
 
             float dayFactor = Mathf.Clamp01(Mathf.Sin(sunProgress * Mathf.PI * 2f) * 1.4f + 0.15f);
             float nightFactor = 1f - dayFactor;
+            CurrentNightFactor = nightFactor;
 
             Color noonSun = new Color(1f, 0.96f, 0.90f);
             Color duskSun = new Color(1f, 0.56f, 0.30f);

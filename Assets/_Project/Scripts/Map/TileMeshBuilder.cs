@@ -260,6 +260,8 @@ namespace BusGame.Map
             var lampTris = new List<int>();
 
             var roadsideTrees = new List<Vector3>();
+            var nightLightPositions = new List<Vector3>();
+            const int maxPointLightsPerTile = 12;
 
             for (int r = 0; r < roads.Count; r++)
             {
@@ -292,7 +294,12 @@ namespace BusGame.Map
                         AddBox(poleVerts, poleUvs, poleTris, poleBase + new Vector3(0f, 3.2f, 0f), new Vector3(0.20f, 6.4f, 0.20f));
                         Vector3 armCenter = poleBase + new Vector3(0f, 6.3f, 0f) - right * 0.9f;
                         AddBox(poleVerts, poleUvs, poleTris, armCenter, new Vector3(1.8f, 0.16f, 0.20f));
-                        AddBox(lampVerts, lampUvs, lampTris, armCenter - right * 0.65f + new Vector3(0f, -0.14f, 0f), new Vector3(0.65f, 0.16f, 0.34f));
+                        Vector3 lampPos = armCenter - right * 0.65f + new Vector3(0f, -0.14f, 0f);
+                        AddBox(lampVerts, lampUvs, lampTris, lampPos, new Vector3(0.65f, 0.16f, 0.34f));
+                        if (road.WidthMeters >= 8f && nightLightPositions.Count < maxPointLightsPerTile && ((int)nextLamp % 76 == 14))
+                        {
+                            nightLightPositions.Add(lampPos + new Vector3(0f, -0.35f, 0f));
+                        }
                         nextLamp += 38f;
                     }
 
@@ -316,6 +323,27 @@ namespace BusGame.Map
                 CreateBatchedMeshObject(parent, "StreetLightPoles", poleVerts, poleUvs, poleTris, mats.StreetPoleMaterial, addCollider: false);
             if (lampVerts.Count > 0)
                 CreateBatchedMeshObject(parent, "StreetLightLamps", lampVerts, lampUvs, lampTris, mats.StreetLampMaterial, addCollider: false);
+            if (nightLightPositions.Count > 0)
+            {
+                GameObject lightsRoot = new GameObject("StreetNightLights");
+                lightsRoot.transform.SetParent(parent, false);
+                var switcher = lightsRoot.AddComponent<NightStreetLightGroup>();
+                var list = new List<Light>(nightLightPositions.Count);
+                for (int i = 0; i < nightLightPositions.Count; i++)
+                {
+                    GameObject lg = new GameObject($"SLight_{i}");
+                    lg.transform.SetParent(lightsRoot.transform, false);
+                    lg.transform.localPosition = nightLightPositions[i];
+                    Light pl = lg.AddComponent<Light>();
+                    pl.type = LightType.Point;
+                    pl.color = new Color(1f, 0.86f, 0.60f);
+                    pl.range = 24f;
+                    pl.intensity = 3.6f;
+                    pl.enabled = false;
+                    list.Add(pl);
+                }
+                switcher.Bind(list.ToArray());
+            }
             if (roadsideTrees.Count > 0)
                 BuildBatchedTrees(parent, roadsideTrees, mats, "Roadside");
         }
