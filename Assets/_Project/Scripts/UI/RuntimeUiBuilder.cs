@@ -104,7 +104,7 @@ namespace BusGame.UI
             CreateLabel(card, "CITY BUS OPEN WORLD", 26, TextAnchor.MiddleCenter, new Vector2(0, 145), new Vector2(440, 42), FontStyle.Bold);
             CreateLabel(card, "Passwordless Email Sign-In", 15, TextAnchor.MiddleCenter, new Vector2(0, 112), new Vector2(440, 26), color: new Color(0.72f, 0.78f, 0.88f));
 
-            _emailInput = CreateInputField(card, "Enter email address...", new Vector2(0, 52), new Vector2(380, 44),
+            _emailInput = CreateInputField(card, "Enter email address...", new Vector2(0, 52), new Vector2(380, 48),
                 InputField.ContentType.EmailAddress, TouchScreenKeyboardType.EmailAddress);
             Button sendBtn = CreateButton(card, "Send Verification Code", new Vector2(0, -2), new Vector2(380, 42), new Color(0.16f, 0.48f, 0.82f));
 
@@ -555,17 +555,82 @@ namespace BusGame.UI
             field.shouldHideMobileInput = false;
             field.interactable = true;
 
-            // Ensure Android touch reliably activates the InputField and opens the soft keyboard
-            EventTrigger trigger = go.AddComponent<EventTrigger>();
-            var clickEntry = new EventTrigger.Entry { eventID = EventTriggerType.PointerClick };
-            clickEntry.callback.AddListener(_ =>
-            {
-                field.Select();
-                field.ActivateInputField();
-            });
-            trigger.triggers.Add(clickEntry);
+            // Ensure Android touch reliably activates the InputField and opens the native soft keyboard directly
+            var activator = go.AddComponent<MobileInputFieldActivator>();
+            activator.Initialize(field, keyboardType, placeholder);
 
             return field;
+        }
+
+        private class MobileInputFieldActivator : MonoBehaviour, IPointerDownHandler, IPointerClickHandler
+        {
+            private InputField _field;
+            private TouchScreenKeyboardType _keyboardType;
+            private string _placeholder;
+            private TouchScreenKeyboard _keyboard;
+
+            public void Initialize(InputField field, TouchScreenKeyboardType keyboardType, string placeholder)
+            {
+                _field = field;
+                _keyboardType = keyboardType;
+                _placeholder = placeholder;
+            }
+
+            public void OnPointerDown(PointerEventData eventData)
+            {
+                OpenKeyboard();
+            }
+
+            public void OnPointerClick(PointerEventData eventData)
+            {
+                OpenKeyboard();
+            }
+
+            private void OpenKeyboard()
+            {
+                if (_field == null || !_field.interactable) return;
+
+                _field.Select();
+                _field.ActivateInputField();
+
+                if (TouchScreenKeyboard.isSupported)
+                {
+                    if (_keyboard == null || !_keyboard.active)
+                    {
+                        TouchScreenKeyboard.hideInput = false;
+                        _keyboard = TouchScreenKeyboard.Open(
+                            _field.text ?? string.Empty,
+                            _keyboardType,
+                            autocorrection: false,
+                            multiline: false,
+                            secure: false,
+                            alert: false,
+                            textPlaceholder: _placeholder);
+                    }
+                }
+            }
+
+            private void Update()
+            {
+                if (_keyboard == null || _field == null) return;
+
+                if (_keyboard.status == TouchScreenKeyboard.Status.Visible ||
+                    _keyboard.status == TouchScreenKeyboard.Status.Done)
+                {
+                    if (_field.text != _keyboard.text)
+                    {
+                        _field.text = _keyboard.text;
+                        _field.ForceLabelUpdate();
+                    }
+                }
+
+                if (_keyboard.status == TouchScreenKeyboard.Status.Done ||
+                    _keyboard.status == TouchScreenKeyboard.Status.Canceled ||
+                    _keyboard.status == TouchScreenKeyboard.Status.LostFocus)
+                {
+                    _keyboard = null;
+                }
+            }
         }
 
         private Image CreateBadge(Transform parent, string symbol, Vector2 pos, Vector2 size)
