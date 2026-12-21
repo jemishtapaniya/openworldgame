@@ -115,10 +115,10 @@ namespace BusGame.Vehicle
                     AddPart(visual.transform, $"PillarR_{i}", PrimitiveType.Cube, new Vector3(1.22f, 2.25f, pillarZ[i]), new Vector3(0.10f, 1.60f, 0.16f), darkTrimMat, false, allRenderers);
             }
 
-            // Glass windows (Windshield + Left + Right + Rear)
-            AddPart(visual.transform, "WindshieldGlass", PrimitiveType.Cube, new Vector3(0f, 2.08f, 5.66f), new Vector3(2.34f, 1.25f, 0.04f), glassMat, false, allRenderers);
-            AddPart(visual.transform, "LeftGlass", PrimitiveType.Cube, new Vector3(-1.22f, 2.22f, 0f), new Vector3(0.03f, 1.38f, 10.9f), glassMat, false, allRenderers);
-            AddPart(visual.transform, "RightGlassRear", PrimitiveType.Cube, new Vector3(1.22f, 2.22f, -1.0f), new Vector3(0.03f, 1.38f, 8.8f), glassMat, false, allRenderers);
+            // Glass windows (crystal-clear URP glass with no shadow casting so Cabin View is bright in daylight!)
+            SetNoShadow(AddPart(visual.transform, "WindshieldGlass", PrimitiveType.Cube, new Vector3(0f, 2.08f, 5.66f), new Vector3(2.34f, 1.25f, 0.03f), glassMat, false, allRenderers));
+            SetNoShadow(AddPart(visual.transform, "LeftGlass", PrimitiveType.Cube, new Vector3(-1.22f, 2.22f, 0f), new Vector3(0.03f, 1.38f, 10.9f), glassMat, false, allRenderers));
+            SetNoShadow(AddPart(visual.transform, "RightGlassRear", PrimitiveType.Cube, new Vector3(1.22f, 2.22f, -1.0f), new Vector3(0.03f, 1.38f, 8.8f), glassMat, false, allRenderers));
 
             // Side Mirrors
             AddPart(visual.transform, "MirrorArmL", PrimitiveType.Cube, new Vector3(-1.38f, 2.25f, 5.52f), new Vector3(0.32f, 0.06f, 0.06f), darkTrimMat, false, allRenderers);
@@ -156,20 +156,24 @@ namespace BusGame.Vehicle
             GameObject doorA = new GameObject("FrontDoorLeafA");
             doorA.transform.SetParent(visual.transform, false);
             doorA.transform.localPosition = new Vector3(1.22f, 1.72f, 4.02f);
-            AddPart(doorA.transform, "LeafMeshA", PrimitiveType.Cube, Vector3.zero, new Vector3(0.06f, 1.95f, 0.62f), glassMat, false, allRenderers);
+            SetNoShadow(AddPart(doorA.transform, "LeafMeshA", PrimitiveType.Cube, Vector3.zero, new Vector3(0.06f, 1.95f, 0.62f), glassMat, false, allRenderers));
 
             GameObject doorB = new GameObject("FrontDoorLeafB");
             doorB.transform.SetParent(visual.transform, false);
             doorB.transform.localPosition = new Vector3(1.22f, 1.72f, 4.68f);
-            AddPart(doorB.transform, "LeafMeshB", PrimitiveType.Cube, Vector3.zero, new Vector3(0.06f, 1.95f, 0.62f), glassMat, false, allRenderers);
+            SetNoShadow(AddPart(doorB.transform, "LeafMeshB", PrimitiveType.Cube, Vector3.zero, new Vector3(0.06f, 1.95f, 0.62f), glassMat, false, allRenderers));
 
-            // Lights (Headlights, Brake, Reverse, Indicators, Cabin Dome)
-            Renderer headL = AddPart(visual.transform, "HeadlightL", PrimitiveType.Cube, new Vector3(-0.92f, 0.92f, 5.75f), new Vector3(0.32f, 0.16f, 0.05f), MakeMat(Color.white, 0.9f, 0f), false, allRenderers).GetComponent<Renderer>();
-            Renderer headR = AddPart(visual.transform, "HeadlightR", PrimitiveType.Cube, new Vector3(0.92f, 0.92f, 5.75f), new Vector3(0.32f, 0.16f, 0.05f), MakeMat(Color.white, 0.9f, 0f), false, allRenderers).GetComponent<Renderer>();
+            // Lights (Projector Headlights + DRL LEDs, Brake, Reverse, Indicators, Cabin Dome)
+            Renderer headL = AddPart(visual.transform, "HeadlightL", PrimitiveType.Cube, new Vector3(-0.92f, 0.92f, 5.75f), new Vector3(0.36f, 0.16f, 0.06f), MakeMat(new Color(0.92f, 0.95f, 0.98f), 0.92f, 0.1f), false, allRenderers).GetComponent<Renderer>();
+            Renderer headR = AddPart(visual.transform, "HeadlightR", PrimitiveType.Cube, new Vector3(0.92f, 0.92f, 5.75f), new Vector3(0.36f, 0.16f, 0.06f), MakeMat(new Color(0.92f, 0.95f, 0.98f), 0.92f, 0.1f), false, allRenderers).GetComponent<Renderer>();
+            Material drlMat = MakeEmissiveMat(Color.white, new Color(0.95f, 0.97f, 1.0f) * 2.2f);
+            AddPart(visual.transform, "DrlStripL", PrimitiveType.Cube, new Vector3(-0.92f, 0.78f, 5.77f), new Vector3(0.38f, 0.045f, 0.04f), drlMat, false, allRenderers);
+            AddPart(visual.transform, "DrlStripR", PrimitiveType.Cube, new Vector3( 0.92f, 0.78f, 5.77f), new Vector3(0.38f, 0.045f, 0.04f), drlMat, false, allRenderers);
 
-            Light spotL = CreateSpotLight(visual.transform, "HeadSpotL", new Vector3(-0.92f, 0.92f, 5.82f));
-            Light spotR = CreateSpotLight(visual.transform, "HeadSpotR", new Vector3(0.92f, 0.92f, 5.82f));
-            Light domeLight = CreatePointLight(visual.transform, "CabinDomeLight", new Vector3(0f, 2.85f, 2.2f));
+            Light spotL = CreateSpotLight(visual.transform, "HeadSpotL", new Vector3(-0.92f, 0.92f, 5.86f));
+            Light spotR = CreateSpotLight(visual.transform, "HeadSpotR", new Vector3(0.92f, 0.92f, 5.86f));
+            Light domeLight = CreatePointLight(visual.transform, "CabinDomeLight", new Vector3(-0.15f, 2.75f, 3.2f));
+            domeLight.enabled = true; // Subtle daylight fill so cabin view is never pitch-black
 
             Renderer brakeL = AddPart(visual.transform, "BrakeLightL", PrimitiveType.Cube, new Vector3(-0.98f, 1.05f, -5.75f), new Vector3(0.28f, 0.16f, 0.05f), MakeMat(new Color(0.55f, 0.05f, 0.05f), 0.7f, 0f), false, allRenderers).GetComponent<Renderer>();
             Renderer brakeR = AddPart(visual.transform, "BrakeLightR", PrimitiveType.Cube, new Vector3(0.98f, 1.05f, -5.75f), new Vector3(0.28f, 0.16f, 0.05f), MakeMat(new Color(0.55f, 0.05f, 0.05f), 0.7f, 0f), false, allRenderers).GetComponent<Renderer>();
@@ -338,17 +342,30 @@ namespace BusGame.Vehicle
             return pivot.transform;
         }
 
+        private static void SetNoShadow(GameObject go)
+        {
+            if (go == null) return;
+            Renderer r = go.GetComponent<Renderer>();
+            if (r != null)
+            {
+                r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                r.receiveShadows = false;
+            }
+        }
+
         private static Light CreateSpotLight(Transform parent, string name, Vector3 localPos)
         {
             GameObject go = new GameObject(name);
             go.transform.SetParent(parent, false);
             go.transform.localPosition = localPos;
+            // Aim beams slightly downward so headlights illuminate the road asphalt ahead
+            go.transform.localRotation = Quaternion.Euler(8f, 0f, 0f);
             Light l = go.AddComponent<Light>();
             l.type = LightType.Spot;
-            l.range = 65f;
-            l.spotAngle = 62f;
-            l.intensity = 6.5f;
-            l.color = new Color(1f, 0.96f, 0.86f);
+            l.range = 85f;
+            l.spotAngle = 68f;
+            l.intensity = 9.5f;
+            l.color = new Color(1f, 0.95f, 0.84f);
             l.enabled = false;
             return l;
         }
@@ -360,9 +377,9 @@ namespace BusGame.Vehicle
             go.transform.localPosition = localPos;
             Light l = go.AddComponent<Light>();
             l.type = LightType.Point;
-            l.range = 6f;
-            l.intensity = 1.4f;
-            l.color = new Color(1f, 0.92f, 0.78f);
+            l.range = 9f;
+            l.intensity = 1.6f;
+            l.color = new Color(1f, 0.95f, 0.88f);
             l.enabled = false;
             return l;
         }
@@ -383,19 +400,24 @@ namespace BusGame.Vehicle
         private static Material MakeGlassMat()
         {
             Material m = UnityCompat.CreateSafeMaterial(UrpLit);
-            Color tint = new Color(0.14f, 0.24f, 0.30f, 0.38f);
+            // Ultra-clear tinted automotive glass so sunlight pours into Cabin View
+            Color tint = new Color(0.72f, 0.86f, 0.94f, 0.14f);
             if (m.HasProperty("_BaseColor")) m.SetColor("_BaseColor", tint);
             m.color = tint;
-            if (m.HasProperty("_Smoothness")) m.SetFloat("_Smoothness", 0.92f);
-            if (m.HasProperty("_Metallic")) m.SetFloat("_Metallic", 0.1f);
-            // Configure URP Transparent surface
+            if (m.HasProperty("_Smoothness")) m.SetFloat("_Smoothness", 0.94f);
+            if (m.HasProperty("_Metallic")) m.SetFloat("_Metallic", 0.05f);
             if (m.HasProperty("_Surface")) m.SetFloat("_Surface", 1f);
             if (m.HasProperty("_Blend")) m.SetFloat("_Blend", 0f);
             if (m.HasProperty("_ZWrite")) m.SetFloat("_ZWrite", 0f);
+            if (m.HasProperty("_Cull")) m.SetInt("_Cull", (int)UnityEngine.Rendering.CullMode.Off);
+            if (m.HasProperty("_AlphaClip")) m.SetFloat("_AlphaClip", 0f);
             if (m.HasProperty("_SrcBlend")) m.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.SrcAlpha);
             if (m.HasProperty("_DstBlend")) m.SetInt("_DstBlend", (int)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
-            m.renderQueue = (int)UnityEngine.Rendering.RenderQueue.Transparent;
+            m.SetOverrideTag("RenderType", "Transparent");
+            m.DisableKeyword("_ALPHATEST_ON");
+            m.DisableKeyword("_ALPHAPREMULTIPLY_ON");
             m.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+            m.renderQueue = (int)UnityEngine.Rendering.RenderQueue.Transparent;
             return m;
         }
     }

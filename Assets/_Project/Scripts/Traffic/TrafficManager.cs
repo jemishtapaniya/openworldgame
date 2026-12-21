@@ -117,17 +117,20 @@ namespace BusGame.Traffic
 
             var spawnedSignals = new List<TrafficSignalController>();
 
-            // Spawn traffic signals on OSM signal nodes
+            // Spawn traffic signals on OSM signal nodes — offset cleanly onto the sidewalk corner (never in the middle of the road!)
             foreach (var sig in tile.Data.TrafficSignals)
             {
                 float y = _mapManager.Elevation.SampleHeight(sig.WorldPos.x, sig.WorldPos.z, _mapManager.TileSizeMeters);
-                Vector3 pos = new Vector3(sig.WorldPos.x, y, sig.WorldPos.z) + shiftOffset;
-                TrafficSignalController ctrl = TrafficSignalController.SpawnAt(transform, pos, Random.Range(0f, 14f));
-                spawnedSignals.Add(ctrl);
-
-                if (_roadGraph.Nodes.TryGetValue(sig.NodeId, out RoadGraphNode node))
+                Vector3 centerPos = new Vector3(sig.WorldPos.x, y, sig.WorldPos.z);
+                if (TryFindSafeSignalCorner(centerPos, tile.Data.Roads, out Vector3 cornerPos))
                 {
-                    node.Signal = ctrl;
+                    TrafficSignalController ctrl = TrafficSignalController.SpawnAt(transform, cornerPos + shiftOffset, Random.Range(0f, 14f));
+                    spawnedSignals.Add(ctrl);
+
+                    if (_roadGraph.Nodes.TryGetValue(sig.NodeId, out RoadGraphNode node))
+                    {
+                        node.Signal = ctrl;
+                    }
                 }
             }
 
@@ -140,17 +143,49 @@ namespace BusGame.Traffic
                     RoadGraphNode n = kvp.Value;
                     if (n.OwnerTile.Equals(tile.Coord) && n.Degree >= 4 && n.Signal == null)
                     {
-                        Vector3 pos = n.Position + shiftOffset;
-                        TrafficSignalController ctrl = TrafficSignalController.SpawnAt(transform, pos, added * 6f);
-                        n.Signal = ctrl;
-                        spawnedSignals.Add(ctrl);
-                        added++;
-                        if (added >= 2) break;
+                        // n.Position is already world-shifted; convert back to tile-local coords to test roads
+                        Vector3 localCenter = n.Position - shiftOffset;
+                        if (TryFindSafeSignalCorner(localCenter, tile.Data.Roads, out Vector3 cornerLocal))
+                        {
+                            TrafficSignalController ctrl = TrafficSignalController.SpawnAt(transform, cornerLocal + shiftOffset, added * 6f);
+                            n.Signal = ctrl;
+                            spawnedSignals.Add(ctrl);
+                            added++;
+                            if (added >= 2) break;
+                        }
                     }
                 }
             }
 
             _tileSignals[tile.Coord] = spawnedSignals;
+        }
+
+        private static bool TryFindSafeSignalCorner(Vector3 junctionPos, List<OsmRoad> roads, out Vector3 cornerPos)
+        {
+            Vector3[] offsets =
+            {
+                new Vector3( 8.5f, 0f,  8.5f),
+                new Vector3(-8.5f, 0f,  8.5f),
+                new Vector3( 8.5f, 0f, -8.5f),
+                new Vector3(-8.5f, 0f, -8.5f),
+                new Vector3(11.5f, 0f, 11.5f),
+                new Vector3(-11.5f, 0f, 11.5f),
+                new Vector3(11.5f, 0f, -11.5f),
+                new Vector3(-11.5f, 0f, -11.5f)
+            };
+
+            for (int i = 0; i < offsets.Length; i++)
+            {
+                Vector3 candidate = junctionPos + offsets[i];
+                if (!TileMeshBuilder.IsPointNearAnyRoad(candidate, roads, extraMargin: 1.8f))
+                {
+                    cornerPos = candidate;
+                    return true;
+                }
+            }
+
+            cornerPos = junctionPos;
+            return false;
         }
 
         private void HandleTileUnloaded(TileCoord coord)

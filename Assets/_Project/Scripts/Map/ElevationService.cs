@@ -92,34 +92,37 @@ namespace BusGame.Map
                 }
                 for (int i = 0; i < total; i++)
                 {
-                    // Clamp extreme spikes and normalize relative to session origin elevation
-                    rawElevations[i] = Mathf.Clamp(rawElevations[i] - _originElevationMeters, -40f, 40f);
+                    // Clamp city elevation gently to eliminate sudden hills/cliffs across tile borders
+                    rawElevations[i] = Mathf.Clamp(rawElevations[i] - _originElevationMeters, -8f, 8f);
                 }
-                // Apply a light 3x3 smoothing pass so city roads never have jagged SRTM noise spikes or hills
-                float[] smoothed = new float[total];
-                for (int gz = 0; gz < GridResolution; gz++)
+                // Apply a 2-pass 3x3 smoothing filter so city roads remain smooth and continuous
+                for (int pass = 0; pass < 2; pass++)
                 {
-                    for (int gx = 0; gx < GridResolution; gx++)
+                    float[] smoothed = new float[total];
+                    for (int gz = 0; gz < GridResolution; gz++)
                     {
-                        float sum = 0f;
-                        int cnt = 0;
-                        for (int dz = -1; dz <= 1; dz++)
+                        for (int gx = 0; gx < GridResolution; gx++)
                         {
-                            for (int dx = -1; dx <= 1; dx++)
+                            float sum = 0f;
+                            int cnt = 0;
+                            for (int dz = -1; dz <= 1; dz++)
                             {
-                                int nx = gx + dx;
-                                int nz = gz + dz;
-                                if (nx >= 0 && nx < GridResolution && nz >= 0 && nz < GridResolution)
+                                for (int dx = -1; dx <= 1; dx++)
                                 {
-                                    sum += rawElevations[nz * GridResolution + nx];
-                                    cnt++;
+                                    int nx = gx + dx;
+                                    int nz = gz + dz;
+                                    if (nx >= 0 && nx < GridResolution && nz >= 0 && nz < GridResolution)
+                                    {
+                                        sum += rawElevations[nz * GridResolution + nx];
+                                        cnt++;
+                                    }
                                 }
                             }
+                            smoothed[gz * GridResolution + gx] = sum / Mathf.Max(1, cnt);
                         }
-                        smoothed[gz * GridResolution + gx] = sum / Mathf.Max(1, cnt);
                     }
+                    rawElevations = smoothed;
                 }
-                rawElevations = smoothed;
             }
 
             var grid = new ElevationGridData
