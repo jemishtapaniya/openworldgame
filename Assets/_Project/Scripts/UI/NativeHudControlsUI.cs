@@ -40,12 +40,14 @@ namespace BusGame.UI
 
         private int _steerFingerId = -1;
         private float _steerAngleDeg;
+        private float _lastWheelTouchAngle;
+        private bool _hasLastWheelTouchAngle;
         private float _steerHoldTimer;
         private float _steerHoldDir;
         private float _gasHoldTimer;
         private float _brakeHoldTimer;
         private float _hornHoldTimer;
-        private const float MaxSteerWheelDeg = 140f;
+        private const float MaxSteerWheelDeg = 180f;
         private const float HoldPersistSeconds = 0.16f;
 
         private string _mapStatusText = "";
@@ -251,7 +253,10 @@ namespace BusGame.UI
                     else if (useWheel)
                     {
                         if (t.phase == TouchPhase.Began && _rectWheel.Contains(p) && _steerFingerId == -1)
+                        {
                             _steerFingerId = t.fingerId;
+                            _hasLastWheelTouchAngle = false;
+                        }
                         if (t.fingerId == _steerFingerId)
                         {
                             wheelFingerHeld = true;
@@ -261,7 +266,11 @@ namespace BusGame.UI
                 }
             }
 
-            if (!wheelFingerHeld) _steerFingerId = -1;
+            if (!wheelFingerHeld)
+            {
+                _steerFingerId = -1;
+                _hasLastWheelTouchAngle = false;
+            }
 
             float finalBrake = Mathf.Max(touchBrake, _brakeHoldTimer > 0f ? 1f : 0f);
             if (finalBrake > 0.1f) _cruiseActive = false;
@@ -301,9 +310,20 @@ namespace BusGame.UI
         private void UpdateWheelAngle(Vector2 virtualPt)
         {
             Vector2 delta = virtualPt - _rectWheel.center;
-            if (delta.sqrMagnitude < 16f) return;
-            float angle = Mathf.Atan2(delta.x, -delta.y) * Mathf.Rad2Deg;
-            _steerAngleDeg = Mathf.Clamp(angle, -MaxSteerWheelDeg, MaxSteerWheelDeg);
+            if (delta.sqrMagnitude < 25f) return;
+
+            float currentAngle = Mathf.Atan2(delta.y, delta.x) * Mathf.Rad2Deg;
+            if (!_hasLastWheelTouchAngle)
+            {
+                _lastWheelTouchAngle = currentAngle;
+                _hasLastWheelTouchAngle = true;
+                return;
+            }
+
+            // Use DeltaAngle so crossing +/-180 deg never snaps full-left straight to full-right!
+            float deltaDeg = Mathf.DeltaAngle(_lastWheelTouchAngle, currentAngle);
+            _lastWheelTouchAngle = currentAngle;
+            _steerAngleDeg = Mathf.Clamp(_steerAngleDeg + deltaDeg, -MaxSteerWheelDeg, MaxSteerWheelDeg);
         }
 
         private void OnGUI()
