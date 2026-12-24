@@ -350,6 +350,21 @@ namespace BusGame.Map
                           (string.Equals(owObj?.ToString(), "yes", StringComparison.OrdinalIgnoreCase) ||
                            string.Equals(owObj?.ToString(), "true", StringComparison.OrdinalIgnoreCase));
 
+            bool isBridge = false;
+            if (tags.TryGetValue("bridge", out object brObj) && brObj != null)
+            {
+                string bs = brObj.ToString().Trim().ToLowerInvariant();
+                isBridge = bs != "no" && bs != "false" && bs != "0" && bs.Length > 0;
+            }
+
+            int layer = 0;
+            if (tags.TryGetValue("layer", out object lyObj) && lyObj != null &&
+                int.TryParse(lyObj.ToString().Trim(), out int parsedLayer))
+            {
+                layer = Mathf.Clamp(parsedLayer, -2, 3);
+            }
+            if (isBridge && layer <= 0) layer = 1;
+
             float width = Mathf.Max(6.5f, lanes * 3.6f);
             float speedLimit = ParseSpeedLimit(tags, hwType);
             string name = tags.TryGetValue("name", out object nObj) ? nObj as string : hwType;
@@ -361,6 +376,8 @@ namespace BusGame.Map
                 HighwayType = hwType,
                 Lanes = lanes,
                 IsOneWay = oneway,
+                IsBridge = isBridge,
+                Layer = layer,
                 WidthMeters = width,
                 SpeedLimitKmh = speedLimit,
                 Points = pts,

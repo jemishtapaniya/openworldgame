@@ -50,12 +50,15 @@ namespace BusGame.Traffic
         {
             if (tile == null || tile.Roads == null) return;
 
+            var bridgeNodeCounts = BusGame.Map.TileMeshBuilder.ComputeBridgeNodeCounts(tile.Roads);
+
             for (int r = 0; r < tile.Roads.Count; r++)
             {
                 OsmRoad road = tile.Roads[r];
                 if (road.Points.Count < 2 || road.NodeIds.Count != road.Points.Count) continue;
 
                 float speedMps = Mathf.Max(5f, road.SpeedLimitKmh / 3.6f);
+                float[] brOffsets = road.IsBridge ? BusGame.Map.TileMeshBuilder.ComputeBridgeOffsets(road, bridgeNodeCounts) : null;
 
                 for (int i = 0; i < road.Points.Count - 1; i++)
                 {
@@ -63,8 +66,10 @@ namespace BusGame.Traffic
                     long idB = road.NodeIds[i + 1];
                     if (idA == idB) continue;
 
-                    RoadGraphNode nodeA = GetOrCreateNode(idA, tile.Coord, road.Points[i], currentWorldShiftOffset);
-                    RoadGraphNode nodeB = GetOrCreateNode(idB, tile.Coord, road.Points[i + 1], currentWorldShiftOffset);
+                    float brA = brOffsets != null ? brOffsets[i] : 0f;
+                    float brB = brOffsets != null ? brOffsets[i + 1] : 0f;
+                    RoadGraphNode nodeA = GetOrCreateNode(idA, tile.Coord, road.Points[i], currentWorldShiftOffset, brA);
+                    RoadGraphNode nodeB = GetOrCreateNode(idB, tile.Coord, road.Points[i + 1], currentWorldShiftOffset, brB);
 
                     Vector3 delta = nodeB.Position - nodeA.Position;
                     float len = delta.magnitude;
@@ -145,12 +150,17 @@ namespace BusGame.Traffic
             }
         }
 
-        private RoadGraphNode GetOrCreateNode(long id, TileCoord tileCoord, Vector3 rawPos, Vector3 worldShiftOffset)
+        private RoadGraphNode GetOrCreateNode(long id, TileCoord tileCoord, Vector3 rawPos, Vector3 worldShiftOffset, float bridgeElevationOffset)
         {
             if (_nodes.TryGetValue(id, out RoadGraphNode existing))
+            {
+                float candidateY = (_elevation != null ? _elevation.SampleHeight(rawPos.x, rawPos.z, _tileSize) : rawPos.y) + bridgeElevationOffset + worldShiftOffset.y;
+                if (candidateY > existing.Position.y)
+                    existing.Position = new Vector3(existing.Position.x, candidateY, existing.Position.z);
                 return existing;
+            }
 
-            float y = _elevation != null ? _elevation.SampleHeight(rawPos.x, rawPos.z, _tileSize) : rawPos.y;
+            float y = (_elevation != null ? _elevation.SampleHeight(rawPos.x, rawPos.z, _tileSize) : rawPos.y) + bridgeElevationOffset;
             var node = new RoadGraphNode
             {
                 NodeId = id,

@@ -31,6 +31,8 @@ namespace BusGame.Map
         public float SpeedLimitKmh;
         public bool IsOneWay;
         public int Lanes;
+        public bool IsBridge;
+        public int Layer;
         public List<Vector3> Points = new List<Vector3>();
         public List<long> NodeIds = new List<long>();
     }
