@@ -14,10 +14,10 @@ namespace BusGame.Traffic
     public class TrafficManager : MonoBehaviour
     {
         [Header("Traffic Density & Radii")]
-        [SerializeField] private int maxActiveVehicles = 22;
-        [SerializeField] private float minSpawnRadius = 55f;
+        [SerializeField] private int maxActiveVehicles = 20;
+        [SerializeField] private float minSpawnRadius = 65f;
         [SerializeField] private float maxSpawnRadius = 240f;
-        [SerializeField] private float despawnRadius = 310f;
+        [SerializeField] private float despawnRadius = 290f;
 
         private MapChunkManager _mapManager;
         private WorldOriginShifter _originShifter;
@@ -33,6 +33,10 @@ namespace BusGame.Traffic
 
         // Shared materials to avoid GPU material bloat / leaks across vehicle pool cycles
         private Material[] _carBodyMats;
+        private Material[] _busBodyMats;
+        private Material _busStripeMat;
+        private Material _autoYellowMat;
+        private Material _autoGreenMat;
         private Material _truckBodyMat;
         private Material _darkMat;
         private Material _glassMat;
@@ -89,6 +93,21 @@ namespace BusGame.Traffic
             for (int i = 0; i < carPalette.Length; i++)
                 _carBodyMats[i] = UnityCompat.CreateSafeLitMaterial(carPalette[i], 0.84f, 0.32f, instancing: true);
 
+            Color[] busPalette =
+            {
+                new Color(0.76f, 0.14f, 0.14f), // DTC / BEST red
+                new Color(0.10f, 0.38f, 0.68f), // City transit blue
+                new Color(0.86f, 0.42f, 0.08f), // Orange Express
+                new Color(0.12f, 0.48f, 0.28f)  // CNG green city bus
+            };
+            _busBodyMats = new Material[busPalette.Length];
+            for (int i = 0; i < busPalette.Length; i++)
+                _busBodyMats[i] = UnityCompat.CreateSafeLitMaterial(busPalette[i], 0.72f, 0.18f, instancing: true);
+
+            _busStripeMat = UnityCompat.CreateSafeLitMaterial(new Color(0.92f, 0.90f, 0.84f), 0.56f, 0.08f, instancing: true);
+            _autoYellowMat = UnityCompat.CreateSafeLitMaterial(new Color(0.96f, 0.76f, 0.08f), 0.65f, 0.12f, instancing: true);
+            _autoGreenMat = UnityCompat.CreateSafeLitMaterial(new Color(0.08f, 0.44f, 0.20f), 0.65f, 0.12f, instancing: true);
+
             _truckBodyMat = UnityCompat.CreateSafeLitMaterial(new Color(0.84f, 0.82f, 0.76f), 0.52f, 0.16f, instancing: true);
             _darkMat = UnityCompat.CreateSafeLitMaterial(new Color(0.09f, 0.10f, 0.11f), 0.26f, 0.05f, instancing: true);
             _glassMat = UnityCompat.CreateSafeLitMaterial(new Color(0.07f, 0.13f, 0.19f), 0.95f, 0.22f, instancing: true);
@@ -111,7 +130,7 @@ namespace BusGame.Traffic
 
         public void ApplyQualityPreset(QualityPreset preset)
         {
-            maxActiveVehicles = preset == QualityPreset.Low ? 10 : (preset == QualityPreset.Medium ? 22 : 36);
+            maxActiveVehicles = preset == QualityPreset.Low ? 10 : (preset == QualityPreset.Medium ? 20 : 32);
         }
 
         public void ClearAllTraffic()
@@ -214,30 +233,7 @@ namespace BusGame.Traffic
 
         private static bool TryFindSafeSignalCorner(Vector3 junctionPos, List<OsmRoad> roads, out Vector3 cornerPos)
         {
-            Vector3[] offsets =
-            {
-                new Vector3( 8.5f, 0f,  8.5f),
-                new Vector3(-8.5f, 0f,  8.5f),
-                new Vector3( 8.5f, 0f, -8.5f),
-                new Vector3(-8.5f, 0f, -8.5f),
-                new Vector3(11.5f, 0f, 11.5f),
-                new Vector3(-11.5f, 0f, 11.5f),
-                new Vector3(11.5f, 0f, -11.5f),
-                new Vector3(-11.5f, 0f, -11.5f)
-            };
-
-            for (int i = 0; i < offsets.Length; i++)
-            {
-                Vector3 candidate = junctionPos + offsets[i];
-                if (!TileMeshBuilder.IsPointNearAnyRoad(candidate, roads, extraMargin: 1.8f))
-                {
-                    cornerPos = candidate;
-                    return true;
-                }
-            }
-
-            cornerPos = junctionPos;
-            return false;
+            return TileMeshBuilder.TryFindFootpathCorner(junctionPos, roads, out cornerPos);
         }
 
         private void HandleTileUnloaded(TileCoord coord)
@@ -294,8 +290,14 @@ namespace BusGame.Traffic
             Vector3 busPos = _playerBus.position;
             float minSq = minSpawnRadius * minSpawnRadius;
             float maxSq = maxSpawnRadius * maxSpawnRadius;
+            Camera cam = Camera.main;
+            Vector3 camPos = cam != null ? cam.transform.position : busPos;
+            Vector3 camFwd = cam != null ? cam.transform.forward : _playerBus.forward;
+            camFwd.y = 0f;
+            if (camFwd.sqrMagnitude < 0.01f) camFwd = Vector3.forward;
+            camFwd.Normalize();
 
-            for (int attempt = 0; attempt < 12 && _activeVehicles.Count < maxActiveVehicles; attempt++)
+            for (int attempt = 0; attempt < 16 && _activeVehicles.Count < maxActiveVehicles; attempt++)
             {
                 RoadGraphEdge edge = _roadGraph.Edges[Random.Range(0, _roadGraph.Edges.Count)];
                 if (edge.Length < 10f) continue;
@@ -304,7 +306,14 @@ namespace BusGame.Traffic
                 float dSq = (mid - busPos).sqrMagnitude;
                 if (dSq < minSq || dSq > maxSq) continue;
 
-                if (IsSpaceOccupied(mid, 11f)) continue;
+                // Spawn strictly OUT of the player's forward camera view cone (unless very far away >= 150m)
+                Vector3 toMid = mid - camPos;
+                toMid.y = 0f;
+                float camDist = toMid.magnitude;
+                if (camDist < 150f && camDist > 1f && Vector3.Dot(camFwd, toMid / camDist) > 0.35f)
+                    continue;
+
+                if (IsSpaceOccupied(mid, 14f)) continue;
 
                 TrafficVehicleType type = RollVehicleType();
                 TrafficVehicleAI ai = RentOrCreateVehicle(type);
@@ -325,10 +334,13 @@ namespace BusGame.Traffic
 
         private static TrafficVehicleType RollVehicleType()
         {
+            // Realistic Indian urban mix: Cars, Bikes, Auto-Rickshaws, Trucks, City Buses
             float r = Random.value;
-            if (r < 0.68f) return TrafficVehicleType.Car;
-            if (r < 0.86f) return TrafficVehicleType.Truck;
-            return TrafficVehicleType.Bike;
+            if (r < 0.36f) return TrafficVehicleType.Car;
+            if (r < 0.64f) return TrafficVehicleType.Bike;
+            if (r < 0.82f) return TrafficVehicleType.Auto;
+            if (r < 0.92f) return TrafficVehicleType.Truck;
+            return TrafficVehicleType.Bus;
         }
 
         private TrafficVehicleAI RentOrCreateVehicle(TrafficVehicleType type)
@@ -382,12 +394,23 @@ namespace BusGame.Traffic
             if (type == TrafficVehicleType.Bike)
             {
                 lightsRef = TrafficMeshBuilder.BuildBike(ai.transform, bodyMat, _darkMat, _rimMat, _headMat, _tailMat, _indMat);
-                if (col != null) { col.center = new Vector3(0f, 0.7f, 0f); col.size = new Vector3(0.6f, 1.3f, 2.0f); }
+                if (col != null) { col.center = new Vector3(0f, 0.7f, 0f); col.size = new Vector3(0.65f, 1.3f, 2.0f); }
+            }
+            else if (type == TrafficVehicleType.Auto)
+            {
+                lightsRef = TrafficMeshBuilder.BuildAuto(ai.transform, _autoYellowMat, _autoGreenMat, _glassMat, _darkMat, _rimMat, _plateMat, _headMat, _tailMat, _indMat);
+                if (col != null) { col.center = new Vector3(0f, 0.86f, 0f); col.size = new Vector3(1.32f, 1.65f, 2.75f); }
             }
             else if (type == TrafficVehicleType.Truck)
             {
                 lightsRef = TrafficMeshBuilder.BuildTruck(ai.transform, bodyMat, _glassMat, _darkMat, _rimMat, _plateMat, _headMat, _tailMat, _indMat);
                 if (col != null) { col.center = new Vector3(0f, 1.5f, 0f); col.size = new Vector3(2.35f, 2.6f, 7.0f); }
+            }
+            else if (type == TrafficVehicleType.Bus)
+            {
+                Material busMat = _busBodyMats[Random.Range(0, _busBodyMats.Length)];
+                lightsRef = TrafficMeshBuilder.BuildBus(ai.transform, busMat, _busStripeMat, _glassMat, _darkMat, _rimMat, _plateMat, _headMat, _tailMat, _indMat);
+                if (col != null) { col.center = new Vector3(0f, 1.55f, 0f); col.size = new Vector3(2.46f, 2.9f, 10.1f); }
             }
             else
             {

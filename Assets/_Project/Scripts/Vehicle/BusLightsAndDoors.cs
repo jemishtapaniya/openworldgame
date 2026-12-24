@@ -138,23 +138,16 @@ namespace BusGame.Vehicle
             {
                 for (int i = 0; i < headlightSpots.Length; i++)
                 {
-                    if (headlightSpots[i] == null) continue;
-                    headlightSpots[i].enabled = on;
-                    headlightSpots[i].range = high ? 140f : 80f;
-                    headlightSpots[i].intensity = high ? 20f : 11f;
-                    headlightSpots[i].spotAngle = high ? 78f : 62f;
-                }
-            }
-
-            if (_headlightBeamCones != null)
-            {
-                for (int i = 0; i < _headlightBeamCones.Length; i++)
-                {
-                    if (_headlightBeamCones[i] == null) continue;
-                    _headlightBeamCones[i].SetActive(on);
-                    _headlightBeamCones[i].transform.localScale = high
-                        ? new Vector3(1.25f, 1.0f, 1.85f)
-                        : new Vector3(1.0f, 0.85f, 1.0f);
+                    Light spot = headlightSpots[i];
+                    if (spot == null) continue;
+                    spot.enabled = on;
+                    // Real spotlights aimed forward and slightly down: low beam dips 10 deg, high beam dips 4 deg
+                    spot.transform.localRotation = Quaternion.Euler(high ? 4f : 10f, 0f, 0f);
+                    spot.range = high ? 145f : 75f;
+                    spot.spotAngle = high ? 72f : 66f;
+                    spot.innerSpotAngle = high ? 42f : 36f;
+                    spot.intensity = high ? 28f : 18f;
+                    spot.color = high ? new Color(0.95f, 0.98f, 1.0f) : new Color(1.0f, 0.96f, 0.86f);
                 }
             }
 

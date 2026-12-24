@@ -9,13 +9,16 @@ namespace BusGame.Traffic
     {
         Car,
         Truck,
-        Bike
+        Bike,
+        Auto,
+        Bus
     }
 
     /// <summary>
-    /// Individual AI vehicle (Car, Truck, or Bike) navigating the OSM RoadGraph.
-    /// Follows lanes, obeys speed limits, slows for curves, stops at red traffic signals
-    /// and junctions, maintains safe IDM gaps, drives realistic headlights/brake/indicator lights,
+    /// Individual AI vehicle (Car, Truck, Bike, Indian Auto-Rickshaw, or City Bus) navigating the OSM RoadGraph.
+    /// Drives on the LEFT in India (configurable via GameSettings), follows lanes &amp; one-way roads,
+    /// stops at red traffic signals, slows for curves, uses throttled SphereCast collision avoidance
+    /// so it never passes through walls/barricades/vehicles, runs night headlights/brake/indicator lights,
     /// and smoothly pulls aside on broad roads (&gt;= 7.5 m) when the player bus honks behind it.
     /// </summary>
     public class TrafficVehicleAI : MonoBehaviour
@@ -44,6 +47,7 @@ namespace BusGame.Traffic
 
         public TrafficVehicleType VehicleType { get; private set; }
         public float VehicleLength { get; private set; }
+        public float VehicleHalfWidth { get; private set; }
 
         private RoadGraphEdge _currentEdge;
         private RoadGraphEdge _nextEdge;
@@ -54,6 +58,9 @@ namespace BusGame.Traffic
         private Transform _playerBus;
         private BusInputProvider _busInput;
         private List<TrafficVehicleAI> _activePeers;
+        private Collider _ownCollider;
+        private float _wallCheckTimer;
+        private bool _wallBlockedAhead;
 
         // Horn yield state
         private float _hornYieldTimer;
@@ -78,20 +85,39 @@ namespace BusGame.Traffic
         public void ConfigureType(TrafficVehicleType type)
         {
             VehicleType = type;
+            if (_ownCollider == null) _ownCollider = GetComponent<Collider>();
+            _wallCheckTimer = Random.Range(0f, 0.15f);
+            _wallBlockedAhead = false;
+
             switch (type)
             {
+                case TrafficVehicleType.Bus:
+                    VehicleLength = 10.2f;
+                    VehicleHalfWidth = 1.25f;
+                    _maxAccel = 1.85f;
+                    _maxBrake = 5.4f;
+                    break;
                 case TrafficVehicleType.Truck:
                     VehicleLength = 7.2f;
+                    VehicleHalfWidth = 1.18f;
                     _maxAccel = 2.0f;
                     _maxBrake = 5.5f;
                     break;
+                case TrafficVehicleType.Auto:
+                    VehicleLength = 2.8f;
+                    VehicleHalfWidth = 0.68f;
+                    _maxAccel = 2.9f;
+                    _maxBrake = 7.2f;
+                    break;
                 case TrafficVehicleType.Bike:
                     VehicleLength = 2.1f;
+                    VehicleHalfWidth = 0.42f;
                     _maxAccel = 4.6f;
                     _maxBrake = 9.0f;
                     break;
                 default:
                     VehicleLength = 4.4f;
+                    VehicleHalfWidth = 0.92f;
                     _maxAccel = 3.4f;
                     _maxBrake = 7.8f;
                     break;
@@ -194,14 +220,21 @@ namespace BusGame.Traffic
                 }
             }
 
-            // 3. Safe distance ahead (check active AI peers + player bus)
-            float minClearGap = ComputeForwardObstacleGap();
-            float desiredGap = VehicleLength * 0.5f + 4.0f + _currentSpeedMps * 1.15f;
+            // 3. Safe distance ahead (check active AI peers + player bus + physical walls/barricades)
+            _wallCheckTimer -= dt;
+            if (_wallCheckTimer <= 0f)
+            {
+                _wallCheckTimer = 0.16f;
+                _wallBlockedAhead = CheckPhysicalWallAhead();
+            }
+
+            float minClearGap = _wallBlockedAhead ? 0f : ComputeForwardObstacleGap();
+            float desiredGap = VehicleLength * 0.5f + 4.2f + _currentSpeedMps * 1.2f;
             if (minClearGap < desiredGap)
             {
-                float gapFactor = Mathf.Clamp01((minClearGap - (VehicleLength * 0.5f + 3.2f)) / Mathf.Max(1f, desiredGap));
+                float gapFactor = Mathf.Clamp01((minClearGap - (VehicleLength * 0.5f + 3.0f)) / Mathf.Max(1f, desiredGap));
                 targetSpeed = Mathf.Min(targetSpeed, targetSpeed * gapFactor);
-                if (minClearGap < VehicleLength * 0.5f + 3.5f) targetSpeed = 0f;
+                if (minClearGap <= VehicleLength * 0.5f + 3.2f || _wallBlockedAhead) targetSpeed = 0f;
             }
 
             // Smooth acceleration / braking
@@ -219,6 +252,12 @@ namespace BusGame.Traffic
                 float overflow = _edgeProgressMeters - _currentEdge.Length;
                 if (_nextEdge == null)
                 {
+                    // Never drive wrong-way against a one-way street; despawn cleanly at true one-way dead ends
+                    if (_currentEdge.IsOneWay)
+                    {
+                        gameObject.SetActive(false);
+                        return;
+                    }
                     RoadGraphEdge fallback = FindAnyOutgoing(_currentEdge.To, _currentEdge.From);
                     if (fallback == null)
                     {
@@ -351,6 +390,21 @@ namespace BusGame.Traffic
             }
         }
 
+        private bool CheckPhysicalWallAhead()
+        {
+            Vector3 origin = transform.position + Vector3.up * 0.95f;
+            float castRadius = Mathf.Max(0.35f, VehicleHalfWidth * 0.72f);
+            float castDist = VehicleLength * 0.5f + Mathf.Max(2.8f, _currentSpeedMps * 0.65f);
+            if (_ownCollider != null) _ownCollider.enabled = false;
+            bool hitObstacle = Physics.SphereCast(origin, castRadius, transform.forward, out RaycastHit hit, castDist, ~0, QueryTriggerInteraction.Ignore);
+            if (_ownCollider != null) _ownCollider.enabled = true;
+
+            if (!hitObstacle) return false;
+            // Ignore gently sloped road/terrain surfaces
+            if (hit.normal.y > 0.65f) return false;
+            return true;
+        }
+
         private float ComputeForwardObstacleGap()
         {
             float bestGap = 999f;
@@ -362,15 +416,15 @@ namespace BusGame.Traffic
             {
                 Vector3 toBus = _playerBus.position - myPos;
                 float fwdDist = Vector3.Dot(toBus, myFwd);
-                if (fwdDist > 0f && fwdDist < 36f)
+                if (fwdDist > 0f && fwdDist < 38f)
                 {
                     float latDist = Vector3.Cross(myFwd, toBus).magnitude;
-                    if (latDist < 2.6f)
-                        bestGap = Mathf.Min(bestGap, fwdDist - 5.5f);
+                    if (latDist < VehicleHalfWidth + 1.55f)
+                        bestGap = Mathf.Min(bestGap, fwdDist - 5.9f);
                 }
             }
 
-            // Check AI peers
+            // Check AI peers using exact combined bounding widths & lengths so vehicles never overlap
             if (_activePeers != null)
             {
                 for (int i = 0; i < _activePeers.Count; i++)
@@ -380,10 +434,10 @@ namespace BusGame.Traffic
 
                     Vector3 toPeer = peer.transform.position - myPos;
                     float fwdDist = Vector3.Dot(toPeer, myFwd);
-                    if (fwdDist > 0f && fwdDist < 32f)
+                    if (fwdDist > 0f && fwdDist < 36f)
                     {
                         float latDist = Vector3.Cross(myFwd, toPeer).magnitude;
-                        if (latDist < 1.9f)
+                        if (latDist < VehicleHalfWidth + peer.VehicleHalfWidth + 0.55f)
                             bestGap = Mathf.Min(bestGap, fwdDist - peer.VehicleLength * 0.5f);
                     }
                 }

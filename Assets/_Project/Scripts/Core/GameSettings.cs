@@ -26,7 +26,7 @@ namespace BusGame.Core
         public float masterVolume = 0.85f;
         public float engineVolume = 0.8f;
         public float environmentVolume = 0.7f;
-        public bool rightHandTraffic = true;
+        public bool rightHandTraffic = false; // Default LEFT-hand traffic (India)
         public double defaultLat = 28.6139;   // New Delhi default if GPS denied
         public double defaultLon = 77.2090;
     }
@@ -65,6 +65,14 @@ namespace BusGame.Core
                 }
             }
             if (_current == null) _current = new GameSettingsData();
+
+            // One-time migration to India LEFT-hand traffic while preserving user audio/graphics settings
+            if (PlayerPrefs.GetInt("BusGame_IndiaLHT_V1", 0) == 0)
+            {
+                _current.rightHandTraffic = false;
+                PlayerPrefs.SetInt("BusGame_IndiaLHT_V1", 1);
+                Save();
+            }
         }
 
         public static void Save()

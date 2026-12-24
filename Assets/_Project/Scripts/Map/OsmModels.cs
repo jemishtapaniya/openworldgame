@@ -22,14 +22,40 @@ namespace BusGame.Map
         public override string ToString() => $"({x},{z})";
     }
 
+    public struct NodeLayerKey : IEquatable<NodeLayerKey>
+    {
+        public long NodeId;
+        public int Layer;
+
+        public NodeLayerKey(long nodeId, int layer)
+        {
+            NodeId = nodeId;
+            Layer = layer;
+        }
+
+        public bool Equals(NodeLayerKey other) => NodeId == other.NodeId && Layer == other.Layer;
+        public override bool Equals(object obj) => obj is NodeLayerKey other && Equals(other);
+        public override int GetHashCode() => (NodeId.GetHashCode() * 397) ^ Layer;
+        public override string ToString() => $"{NodeId}@L{Layer}";
+    }
+
+    public class RoadDebugIssue
+    {
+        public Vector3 Position;
+        public string Reason;
+        public Color Color;
+    }
+
     public class OsmRoad
     {
         public long WayId;
         public string Name;
         public string HighwayType;
         public float WidthMeters;
+        public bool HasExplicitWidth;
         public float SpeedLimitKmh;
         public bool IsOneWay;
+        public bool IsRoundabout;
         public int Lanes;
         public bool IsBridge;
         public int Layer;
@@ -66,6 +92,7 @@ namespace BusGame.Map
         public List<OsmBuilding> Buildings = new List<OsmBuilding>();
         public List<OsmPolygonArea> Areas = new List<OsmPolygonArea>();
         public List<OsmTrafficSignal> TrafficSignals = new List<OsmTrafficSignal>();
+        public List<RoadDebugIssue> DebugIssues = new List<RoadDebugIssue>();
     }
 
     [Serializable]

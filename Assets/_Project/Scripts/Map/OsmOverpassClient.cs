@@ -338,17 +338,44 @@ namespace BusGame.Map
 
         private static OsmRoad BuildRoad(long wayId, string hwType, Dictionary<string, object> tags, List<Vector3> pts, List<long> nodeIds)
         {
+            bool isRoundabout = false;
+            if (tags.TryGetValue("junction", out object juncObj) && juncObj != null)
+            {
+                string jStr = juncObj.ToString().Trim().ToLowerInvariant();
+                isRoundabout = jStr == "roundabout" || jStr == "circular";
+            }
+
             int lanes = 2;
-            if (tags.TryGetValue("lanes", out object lanesObj) && int.TryParse(lanesObj?.ToString(), out int parsedLanes))
-                lanes = Mathf.Clamp(parsedLanes, 1, 6);
+            if (tags.TryGetValue("lanes", out object lanesObj) && int.TryParse(lanesObj?.ToString().Trim(), out int parsedLanes))
+                lanes = Mathf.Clamp(parsedLanes, 1, 8);
             else if (hwType.StartsWith("motorway") || hwType.StartsWith("trunk"))
                 lanes = 4;
+            else if (isRoundabout)
+                lanes = 2;
             else if (hwType == "service" || hwType == "living_street")
                 lanes = 1;
 
-            bool oneway = tags.TryGetValue("oneway", out object owObj) &&
-                          (string.Equals(owObj?.ToString(), "yes", StringComparison.OrdinalIgnoreCase) ||
-                           string.Equals(owObj?.ToString(), "true", StringComparison.OrdinalIgnoreCase));
+            bool oneway = isRoundabout;
+            if (tags.TryGetValue("oneway", out object owObj) && owObj != null)
+            {
+                string ow = owObj.ToString().Trim().ToLowerInvariant();
+                if (ow == "-1" || ow == "reverse")
+                {
+                    pts = new List<Vector3>(pts);
+                    nodeIds = new List<long>(nodeIds);
+                    pts.Reverse();
+                    nodeIds.Reverse();
+                    oneway = true;
+                }
+                else if (ow == "yes" || ow == "true" || ow == "1")
+                {
+                    oneway = true;
+                }
+                else if (ow == "no" || ow == "false" || ow == "0")
+                {
+                    oneway = false;
+                }
+            }
 
             bool isBridge = false;
             if (tags.TryGetValue("bridge", out object brObj) && brObj != null)
@@ -365,7 +392,17 @@ namespace BusGame.Map
             }
             if (isBridge && layer <= 0) layer = 1;
 
-            float width = Mathf.Max(6.5f, lanes * 3.6f);
+            bool hasExplicitWidth = false;
+            float width = Mathf.Max(6.5f, lanes * 3.5f);
+            if (tags.TryGetValue("width", out object wObj) && wObj != null)
+            {
+                if (TryParseWidthMeters(wObj.ToString(), out float parsedWidth))
+                {
+                    width = Mathf.Clamp(parsedWidth, 3.8f, 36f);
+                    hasExplicitWidth = true;
+                }
+            }
+
             float speedLimit = ParseSpeedLimit(tags, hwType);
             string name = tags.TryGetValue("name", out object nObj) ? nObj as string : hwType;
 
@@ -376,13 +413,31 @@ namespace BusGame.Map
                 HighwayType = hwType,
                 Lanes = lanes,
                 IsOneWay = oneway,
+                IsRoundabout = isRoundabout,
                 IsBridge = isBridge,
                 Layer = layer,
                 WidthMeters = width,
+                HasExplicitWidth = hasExplicitWidth,
                 SpeedLimitKmh = speedLimit,
                 Points = pts,
                 NodeIds = nodeIds
             };
+        }
+
+        private static bool TryParseWidthMeters(string raw, out float meters)
+        {
+            meters = 0f;
+            if (string.IsNullOrEmpty(raw)) return false;
+            Match m = Regex.Match(raw, @"[\d]+(\.[\d]+)?");
+            if (!m.Success) return false;
+            if (!float.TryParse(m.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out float val))
+                return false;
+
+            string lower = raw.ToLowerInvariant();
+            if (lower.Contains("ft") || lower.Contains("'"))
+                val *= 0.3048f;
+            meters = val;
+            return true;
         }
 
         private static float ParseSpeedLimit(Dictionary<string, object> tags, string hwType)

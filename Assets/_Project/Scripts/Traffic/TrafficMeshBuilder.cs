@@ -25,7 +25,6 @@ namespace BusGame.Traffic
     public static class TrafficMeshBuilder
     {
         private static Material _cachedShadowMat;
-        private static Material _cachedBeamMat;
 
         public static TrafficVehicleLightsRef BuildCar(
             Transform parent,
@@ -93,11 +92,9 @@ namespace BusGame.Traffic
             AddBox(parent, "ExhaustL", new Vector3(-0.48f, 0.31f, -2.16f), new Vector3(0.09f, 0.09f, 0.12f), rimMat);
             AddBox(parent, "ExhaustR", new Vector3( 0.48f, 0.31f, -2.16f), new Vector3(0.09f, 0.09f, 0.12f), rimMat);
 
-            // Headlights + subtle night volumetric beam cones
+            // Headlights (real emissive lenses; fake transparent cones removed)
             heads.Add(AddBox(parent, "HeadL", new Vector3(-0.60f, 0.64f, 2.16f), new Vector3(0.34f, 0.12f, 0.06f), headMat));
             heads.Add(AddBox(parent, "HeadR", new Vector3( 0.60f, 0.64f, 2.16f), new Vector3(0.34f, 0.12f, 0.06f), headMat));
-            beams.Add(CreateLightBeamCone(parent, "CarBeamL", new Vector3(-0.60f, 0.62f, 2.20f), 9.0f, 0.13f, 1.45f));
-            beams.Add(CreateLightBeamCone(parent, "CarBeamR", new Vector3( 0.60f, 0.62f, 2.20f), 9.0f, 0.13f, 1.45f));
 
             // Taillights / brake lights + center high-mount stop lamp
             brakes.Add(AddBox(parent, "TailL", new Vector3(-0.62f, 0.72f, -2.15f), new Vector3(0.36f, 0.13f, 0.06f), tailMat));
@@ -181,11 +178,9 @@ namespace BusGame.Traffic
             AddWheel(parent, "WheelRL2", new Vector3(-1.06f, 0.44f, -2.90f), 0.44f, 0.36f, darkMat, rimMat);
             AddWheel(parent, "WheelRR2", new Vector3( 1.06f, 0.44f, -2.90f), 0.44f, 0.36f, darkMat, rimMat);
 
-            // Headlights + beam cones
+            // Headlights (real emissive lenses; fake transparent cones removed)
             heads.Add(AddBox(parent, "HeadL", new Vector3(-0.88f, 0.80f, 3.24f), new Vector3(0.32f, 0.16f, 0.06f), headMat));
             heads.Add(AddBox(parent, "HeadR", new Vector3( 0.88f, 0.80f, 3.24f), new Vector3(0.32f, 0.16f, 0.06f), headMat));
-            beams.Add(CreateLightBeamCone(parent, "TruckBeamL", new Vector3(-0.88f, 0.78f, 3.28f), 11.0f, 0.16f, 1.85f));
-            beams.Add(CreateLightBeamCone(parent, "TruckBeamR", new Vector3( 0.88f, 0.78f, 3.28f), 11.0f, 0.16f, 1.85f));
 
             // Brake / tail lights
             brakes.Add(AddBox(parent, "TailL", new Vector3(-0.90f, 0.84f, -3.72f), new Vector3(0.38f, 0.16f, 0.06f), tailMat));
@@ -242,7 +237,6 @@ namespace BusGame.Traffic
             AddBox(parent, "RearFender", new Vector3(0f, 0.62f, -0.76f), new Vector3(0.18f, 0.08f, 0.34f), darkMat, Quaternion.Euler(-28f, 0f, 0f));
 
             heads.Add(AddBox(parent, "Headlight", new Vector3(0f, 0.84f, 0.62f), new Vector3(0.18f, 0.14f, 0.10f), headMat));
-            beams.Add(CreateLightBeamCone(parent, "BikeBeam", new Vector3(0f, 0.82f, 0.68f), 7.0f, 0.09f, 1.15f));
 
             brakes.Add(AddBox(parent, "Taillight", new Vector3(0f, 0.74f, -0.76f), new Vector3(0.16f, 0.09f, 0.08f), tailMat));
 
@@ -271,6 +265,156 @@ namespace BusGame.Traffic
             };
         }
 
+        /// <summary>
+        /// Builds a classic Indian three-wheeled Auto-Rickshaw (yellow/green body, black canopy, driver, lights).
+        /// </summary>
+        public static TrafficVehicleLightsRef BuildAuto(
+            Transform parent,
+            Material yellowMat,
+            Material greenMat,
+            Material glassMat,
+            Material darkMat,
+            Material rimMat,
+            Material plateMat,
+            Material headMat,
+            Material tailMat,
+            Material indMat)
+        {
+            var heads = new List<Renderer>();
+            var brakes = new List<Renderer>();
+            var leftInds = new List<Renderer>();
+            var rightInds = new List<Renderer>();
+
+            AddContactShadow(parent, 1.58f, 2.95f);
+
+            // Lower green body tub + curved yellow cabin waist + black canopy roof
+            AddBox(parent, "AutoFloor", new Vector3(0f, 0.34f, -0.10f), new Vector3(1.26f, 0.16f, 2.38f), darkMat);
+            AddBox(parent, "AutoFrontCowling", new Vector3(0f, 0.66f, 0.92f), new Vector3(1.06f, 0.64f, 0.62f), greenMat, Quaternion.Euler(-8f, 0f, 0f));
+            AddBox(parent, "AutoRearTub", new Vector3(0f, 0.68f, -0.68f), new Vector3(1.30f, 0.66f, 1.28f), greenMat);
+            AddBox(parent, "AutoYellowBandL", new Vector3(-0.66f, 0.86f, -0.68f), new Vector3(0.04f, 0.30f, 1.24f), yellowMat);
+            AddBox(parent, "AutoYellowBandR", new Vector3( 0.66f, 0.86f, -0.68f), new Vector3(0.04f, 0.30f, 1.24f), yellowMat);
+            AddBox(parent, "AutoRearYellow", new Vector3(0f, 0.86f, -1.32f), new Vector3(1.28f, 0.32f, 0.05f), yellowMat);
+            AddBox(parent, "AutoRoof", new Vector3(0f, 1.66f, -0.22f), new Vector3(1.32f, 0.16f, 2.04f), darkMat);
+            AddBox(parent, "AutoRoofVisor", new Vector3(0f, 1.58f, 0.82f), new Vector3(1.18f, 0.10f, 0.24f), yellowMat, Quaternion.Euler(12f, 0f, 0f));
+
+            // Corner pillars + windshield
+            AddBox(parent, "PillarFL", new Vector3(-0.56f, 1.28f, 0.72f), new Vector3(0.06f, 0.72f, 0.06f), yellowMat, Quaternion.Euler(-12f, 0f, 0f));
+            AddBox(parent, "PillarFR", new Vector3( 0.56f, 1.28f, 0.72f), new Vector3(0.06f, 0.72f, 0.06f), yellowMat, Quaternion.Euler(-12f, 0f, 0f));
+            AddBox(parent, "PillarRL", new Vector3(-0.62f, 1.30f, -1.24f), new Vector3(0.07f, 0.72f, 0.08f), darkMat);
+            AddBox(parent, "PillarRR", new Vector3( 0.62f, 1.30f, -1.24f), new Vector3(0.07f, 0.72f, 0.08f), darkMat);
+            AddBox(parent, "AutoWindshield", new Vector3(0f, 1.28f, 0.74f), new Vector3(1.06f, 0.62f, 0.05f), glassMat, Quaternion.Euler(-12f, 0f, 0f));
+
+            // Front fender + 3 wheels + rear spare wheel + plates + bumper
+            AddWheel(parent, "WheelF", new Vector3(0f, 0.24f, 1.12f), 0.24f, 0.14f, darkMat, rimMat);
+            AddWheel(parent, "WheelRL", new Vector3(-0.58f, 0.24f, -0.82f), 0.24f, 0.14f, darkMat, rimMat);
+            AddWheel(parent, "WheelRR", new Vector3( 0.58f, 0.24f, -0.82f), 0.24f, 0.14f, darkMat, rimMat);
+            AddWheel(parent, "SpareWheel", new Vector3(0f, 0.68f, -1.39f), 0.21f, 0.11f, darkMat, rimMat);
+            AddBox(parent, "FrontBumper", new Vector3(0f, 0.34f, 1.32f), new Vector3(1.02f, 0.08f, 0.08f), rimMat);
+            AddBox(parent, "FrontPlate", new Vector3(0f, 0.44f, 1.26f), new Vector3(0.36f, 0.10f, 0.04f), plateMat);
+            AddBox(parent, "RearPlate", new Vector3(0f, 0.46f, -1.34f), new Vector3(0.38f, 0.10f, 0.04f), plateMat);
+
+            // Stylized driver inside cabin
+            AddBox(parent, "DriverTorso", new Vector3(0f, 0.90f, 0.22f), new Vector3(0.34f, 0.46f, 0.24f), rimMat);
+            GameObject head = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+            head.name = "DriverHead";
+            head.transform.SetParent(parent, false);
+            head.transform.localPosition = new Vector3(0f, 1.28f, 0.22f);
+            head.transform.localScale = new Vector3(0.24f, 0.24f, 0.24f);
+            Object.Destroy(head.GetComponent<Collider>());
+            head.GetComponent<Renderer>().sharedMaterial = darkMat;
+
+            // Lamps
+            heads.Add(AddBox(parent, "HeadC", new Vector3(0f, 0.72f, 1.24f), new Vector3(0.22f, 0.16f, 0.06f), headMat));
+            brakes.Add(AddBox(parent, "TailL", new Vector3(-0.46f, 0.64f, -1.34f), new Vector3(0.18f, 0.12f, 0.05f), tailMat));
+            brakes.Add(AddBox(parent, "TailR", new Vector3( 0.46f, 0.64f, -1.34f), new Vector3(0.18f, 0.12f, 0.05f), tailMat));
+            leftInds.Add(AddBox(parent, "IndFL", new Vector3(-0.48f, 0.72f, 1.18f), new Vector3(0.10f, 0.09f, 0.07f), indMat));
+            leftInds.Add(AddBox(parent, "IndRL", new Vector3(-0.60f, 0.64f, -1.34f), new Vector3(0.10f, 0.10f, 0.06f), indMat));
+            rightInds.Add(AddBox(parent, "IndFR", new Vector3( 0.48f, 0.72f, 1.18f), new Vector3(0.10f, 0.09f, 0.07f), indMat));
+            rightInds.Add(AddBox(parent, "IndRR", new Vector3( 0.60f, 0.64f, -1.34f), new Vector3(0.10f, 0.10f, 0.06f), indMat));
+
+            return new TrafficVehicleLightsRef
+            {
+                HeadlightMeshes = heads.ToArray(),
+                BrakeLightMeshes = brakes.ToArray(),
+                LeftIndMeshes = leftInds.ToArray(),
+                RightIndMeshes = rightInds.ToArray(),
+                HeadlightBeams = new GameObject[0]
+            };
+        }
+
+        /// <summary>
+        /// Builds an AI Indian city bus (10.2m coach silhouette, twin axles, windows, destination board, AC pod, lights).
+        /// </summary>
+        public static TrafficVehicleLightsRef BuildBus(
+            Transform parent,
+            Material bodyMat,
+            Material stripeMat,
+            Material glassMat,
+            Material darkMat,
+            Material rimMat,
+            Material plateMat,
+            Material headMat,
+            Material tailMat,
+            Material indMat)
+        {
+            var heads = new List<Renderer>();
+            var brakes = new List<Renderer>();
+            var leftInds = new List<Renderer>();
+            var rightInds = new List<Renderer>();
+
+            AddContactShadow(parent, 3.05f, 10.6f);
+
+            // Lower body skirt, upper beltline, roof & AC unit
+            AddBox(parent, "BusLower", new Vector3(0f, 1.06f, 0f), new Vector3(2.44f, 1.18f, 10.1f), bodyMat);
+            AddBox(parent, "BusStripe", new Vector3(0f, 1.38f, 0f), new Vector3(2.47f, 0.18f, 10.12f), stripeMat);
+            AddBox(parent, "BusUpperGlass", new Vector3(0f, 2.18f, 0f), new Vector3(2.40f, 1.08f, 9.96f), glassMat);
+            AddBox(parent, "BusRoof", new Vector3(0f, 2.86f, 0f), new Vector3(2.44f, 0.30f, 10.06f), stripeMat);
+            AddBox(parent, "BusAC", new Vector3(0f, 3.12f, 0.4f), new Vector3(1.52f, 0.24f, 2.6f), stripeMat);
+            AddBox(parent, "BusDestBoard", new Vector3(0f, 2.68f, 5.04f), new Vector3(1.42f, 0.24f, 0.05f), indMat);
+            AddBox(parent, "BusGrille", new Vector3(0f, 0.80f, 5.06f), new Vector3(1.30f, 0.24f, 0.05f), darkMat);
+            AddBox(parent, "FrontBumper", new Vector3(0f, 0.56f, 5.10f), new Vector3(2.48f, 0.26f, 0.16f), darkMat);
+            AddBox(parent, "RearBumper", new Vector3(0f, 0.56f, -5.10f), new Vector3(2.48f, 0.26f, 0.16f), darkMat);
+            AddBox(parent, "FrontPlate", new Vector3(0f, 0.56f, 5.19f), new Vector3(0.56f, 0.13f, 0.03f), plateMat);
+            AddBox(parent, "RearPlate", new Vector3(0f, 0.78f, -5.08f), new Vector3(0.56f, 0.13f, 0.03f), plateMat);
+            AddBox(parent, "MirrorL", new Vector3(-1.38f, 2.08f, 4.92f), new Vector3(0.24f, 0.34f, 0.14f), darkMat);
+            AddBox(parent, "MirrorR", new Vector3( 1.38f, 2.08f, 4.92f), new Vector3(0.24f, 0.34f, 0.14f), darkMat);
+
+            // Side window pillars
+            float[] pz = { -4.6f, -2.6f, -0.6f, 1.4f, 3.4f, 4.9f };
+            for (int i = 0; i < pz.Length; i++)
+                AddBox(parent, $"Pillar_{i}", new Vector3(0f, 2.18f, pz[i]), new Vector3(2.43f, 1.08f, 0.14f), darkMat);
+
+            // Wheels (6 tires: single front, dual rear)
+            AddWheel(parent, "WheelFL", new Vector3(-1.08f, 0.48f, 2.95f), 0.48f, 0.28f, darkMat, rimMat);
+            AddWheel(parent, "WheelFR", new Vector3( 1.08f, 0.48f, 2.95f), 0.48f, 0.28f, darkMat, rimMat);
+            AddWheel(parent, "WheelRL", new Vector3(-1.06f, 0.48f, -2.55f), 0.48f, 0.44f, darkMat, rimMat);
+            AddWheel(parent, "WheelRR", new Vector3( 1.06f, 0.48f, -2.55f), 0.48f, 0.44f, darkMat, rimMat);
+
+            // Lamps
+            heads.Add(AddBox(parent, "HeadL", new Vector3(-0.92f, 0.86f, 5.06f), new Vector3(0.36f, 0.16f, 0.06f), headMat));
+            heads.Add(AddBox(parent, "HeadR", new Vector3( 0.92f, 0.86f, 5.06f), new Vector3(0.36f, 0.16f, 0.06f), headMat));
+            brakes.Add(AddBox(parent, "TailL", new Vector3(-0.94f, 1.00f, -5.06f), new Vector3(0.36f, 0.18f, 0.06f), tailMat));
+            brakes.Add(AddBox(parent, "TailR", new Vector3( 0.94f, 1.00f, -5.06f), new Vector3(0.36f, 0.18f, 0.06f), tailMat));
+            brakes.Add(AddBox(parent, "CenterStop", new Vector3(0f, 2.74f, -5.06f), new Vector3(0.76f, 0.09f, 0.05f), tailMat));
+
+            leftInds.Add(AddBox(parent, "IndFL", new Vector3(-1.14f, 0.86f, 5.05f), new Vector3(0.16f, 0.14f, 0.08f), indMat));
+            leftInds.Add(AddBox(parent, "IndSL", new Vector3(-1.24f, 1.02f, 0.2f), new Vector3(0.05f, 0.10f, 0.22f), indMat));
+            leftInds.Add(AddBox(parent, "IndRL", new Vector3(-1.14f, 1.24f, -5.06f), new Vector3(0.18f, 0.14f, 0.08f), indMat));
+
+            rightInds.Add(AddBox(parent, "IndFR", new Vector3( 1.14f, 0.86f, 5.05f), new Vector3(0.16f, 0.14f, 0.08f), indMat));
+            rightInds.Add(AddBox(parent, "IndSR", new Vector3( 1.24f, 1.02f, 0.2f), new Vector3(0.05f, 0.10f, 0.22f), indMat));
+            rightInds.Add(AddBox(parent, "IndRR", new Vector3( 1.14f, 1.24f, -5.06f), new Vector3(0.18f, 0.14f, 0.08f), indMat));
+
+            return new TrafficVehicleLightsRef
+            {
+                HeadlightMeshes = heads.ToArray(),
+                BrakeLightMeshes = brakes.ToArray(),
+                LeftIndMeshes = leftInds.ToArray(),
+                RightIndMeshes = rightInds.ToArray(),
+                HeadlightBeams = new GameObject[0]
+            };
+        }
+
         private static void AddContactShadow(Transform parent, float width, float length)
         {
             GameObject quad = GameObject.CreatePrimitive(PrimitiveType.Quad);
@@ -284,52 +428,6 @@ namespace BusGame.Traffic
             r.sharedMaterial = GetShadowMat();
             r.shadowCastingMode = ShadowCastingMode.Off;
             r.receiveShadows = false;
-        }
-
-        private static GameObject CreateLightBeamCone(Transform parent, string name, Vector3 localPos, float length, float rNear, float rFar)
-        {
-            GameObject root = new GameObject(name);
-            root.transform.SetParent(parent, false);
-            root.transform.localPosition = localPos;
-            root.transform.localRotation = Quaternion.Euler(7f, 0f, 0f);
-
-            const int segs = 10;
-            var verts = new Vector3[segs * 2];
-            var uvs = new Vector2[segs * 2];
-            var tris = new int[segs * 6];
-            for (int i = 0; i < segs; i++)
-            {
-                float a = (i / (float)segs) * Mathf.PI * 2f;
-                float cx = Mathf.Cos(a);
-                float cy = Mathf.Sin(a);
-                verts[i * 2] = new Vector3(cx * rNear, cy * rNear, 0f);
-                verts[i * 2 + 1] = new Vector3(cx * rFar, cy * rFar, length);
-                uvs[i * 2] = new Vector2(i / (float)segs, 0f);
-                uvs[i * 2 + 1] = new Vector2(i / (float)segs, 1f);
-            }
-            int ti = 0;
-            for (int i = 0; i < segs; i++)
-            {
-                int n = (i + 1) % segs;
-                int a0 = i * 2, a1 = a0 + 1;
-                int b0 = n * 2, b1 = b0 + 1;
-                tris[ti++] = a0; tris[ti++] = b0; tris[ti++] = a1;
-                tris[ti++] = a1; tris[ti++] = b0; tris[ti++] = b1;
-            }
-
-            Mesh m = new Mesh { name = name };
-            m.vertices = verts;
-            m.uv = uvs;
-            m.triangles = tris;
-            m.RecalculateNormals();
-
-            root.AddComponent<MeshFilter>().sharedMesh = m;
-            MeshRenderer mr = root.AddComponent<MeshRenderer>();
-            mr.sharedMaterial = GetBeamMat();
-            mr.shadowCastingMode = ShadowCastingMode.Off;
-            mr.receiveShadows = false;
-            root.SetActive(false);
-            return root;
         }
 
         private static Material GetShadowMat()
@@ -364,37 +462,6 @@ namespace BusGame.Traffic
             mat.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
             mat.renderQueue = (int)RenderQueue.Transparent - 1;
             _cachedShadowMat = mat;
-            return mat;
-        }
-
-        private static Material GetBeamMat()
-        {
-            if (_cachedBeamMat != null) return _cachedBeamMat;
-
-            const int s = 48;
-            var tex = new Texture2D(1, s, TextureFormat.RGBA32, false) { wrapMode = TextureWrapMode.Clamp };
-            for (int y = 0; y < s; y++)
-            {
-                float t = y / (float)(s - 1);
-                float a = Mathf.Pow(1f - t, 1.9f) * 0.22f;
-                tex.SetPixel(0, y, new Color(1f, 0.96f, 0.84f, a));
-            }
-            tex.Apply();
-
-            Material mat = UnityCompat.CreateSafeMaterial(UnityCompat.FindParticleShader());
-            mat.mainTexture = tex;
-            if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", new Color(1f, 0.96f, 0.84f, 0.28f));
-            mat.color = new Color(1f, 0.96f, 0.84f, 0.28f);
-            if (mat.HasProperty("_Surface")) mat.SetFloat("_Surface", 1f);
-            if (mat.HasProperty("_Blend")) mat.SetFloat("_Blend", 2f);
-            if (mat.HasProperty("_ZWrite")) mat.SetFloat("_ZWrite", 0f);
-            if (mat.HasProperty("_Cull")) mat.SetInt("_Cull", (int)CullMode.Off);
-            if (mat.HasProperty("_SrcBlend")) mat.SetInt("_SrcBlend", (int)BlendMode.SrcAlpha);
-            if (mat.HasProperty("_DstBlend")) mat.SetInt("_DstBlend", (int)BlendMode.One);
-            mat.SetOverrideTag("RenderType", "Transparent");
-            mat.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
-            mat.renderQueue = (int)RenderQueue.Transparent + 3;
-            _cachedBeamMat = mat;
             return mat;
         }
 

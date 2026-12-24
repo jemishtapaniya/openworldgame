@@ -31,6 +31,7 @@ namespace BusGame.Core
         [SerializeField] private float weatherSwitchIntervalSeconds = 180f;
 
         private Light _sunLight;
+        private Light _moonLight;
         private Material _proceduralSky;
         private ParticleSystem _rainParticles;
         private AudioSource _rainAudio;
@@ -106,16 +107,29 @@ namespace BusGame.Core
                     _sunLight = sunGo.GetComponent<Light>();
                 }
                 _sunLight.shadows = LightShadows.Soft;
+                _sunLight.shadowStrength = 0.78f;
+            }
+
+            if (_moonLight == null)
+            {
+                GameObject moonGo = new GameObject("Moon Directional Light");
+                moonGo.transform.SetParent(transform, false);
+                moonGo.transform.rotation = Quaternion.Euler(40f, -35f, 0f);
+                _moonLight = moonGo.AddComponent<Light>();
+                _moonLight.type = LightType.Directional;
+                _moonLight.color = new Color(0.56f, 0.68f, 0.92f);
+                _moonLight.shadows = LightShadows.None; // Cheap soft moonlight for 30+ FPS mobile
+                _moonLight.intensity = 0f;
             }
 
             Shader skyShader = Shader.Find("Skybox/Procedural");
             if (skyShader != null)
             {
                 _proceduralSky = new Material(skyShader);
-                _proceduralSky.SetFloat("_SunSize", 0.024f);
-                _proceduralSky.SetFloat("_AtmosphereThickness", 0.72f);
+                _proceduralSky.SetFloat("_SunSize", 0.020f);
+                _proceduralSky.SetFloat("_AtmosphereThickness", 0.85f);
                 if (_proceduralSky.HasProperty("_GroundColor"))
-                    _proceduralSky.SetColor("_GroundColor", new Color(0.38f, 0.38f, 0.40f));
+                    _proceduralSky.SetColor("_GroundColor", new Color(0.34f, 0.35f, 0.37f));
                 RenderSettings.skybox = _proceduralSky;
             }
 
@@ -136,20 +150,21 @@ namespace BusGame.Core
             VolumeProfile profile = ScriptableObject.CreateInstance<VolumeProfile>();
 
             Bloom bloom = profile.Add<Bloom>(true);
-            bloom.threshold.value = 1.05f;
-            bloom.intensity.value = 0.28f;
-            bloom.scatter.value = 0.58f;
+            bloom.threshold.value = 1.02f;
+            bloom.intensity.value = 0.24f;
+            bloom.scatter.value = 0.56f;
 
             Tonemapping tonemap = profile.Add<Tonemapping>(true);
             tonemap.mode.value = TonemappingMode.ACES;
 
             ColorAdjustments colorAdj = profile.Add<ColorAdjustments>(true);
-            colorAdj.postExposure.value = 0.18f;
-            colorAdj.contrast.value = 16f;
-            colorAdj.saturation.value = 6f;
+            colorAdj.postExposure.value = 0.14f;
+            colorAdj.contrast.value = 20f;
+            colorAdj.saturation.value = 10f;
+            colorAdj.colorFilter.value = new Color(1.0f, 0.99f, 0.96f);
 
             Vignette vig = profile.Add<Vignette>(true);
-            vig.intensity.value = 0.14f;
+            vig.intensity.value = 0.10f;
 
             _postVolume.profile = profile;
         }
@@ -260,7 +275,16 @@ namespace BusGame.Core
             float horizonFactor = 1f - Mathf.Abs(dayFactor - 0.5f) * 2f;
 
             _sunLight.color = Color.Lerp(noonSun, duskSun, horizonFactor * 0.65f);
-            _sunLight.intensity = Mathf.Lerp(0.24f, 1.68f, dayFactor) * Mathf.Lerp(1f, 0.58f, _rainBlend);
+            _sunLight.intensity = Mathf.Lerp(0.0f, 1.68f, dayFactor) * Mathf.Lerp(1f, 0.58f, _rainBlend);
+            _sunLight.enabled = dayFactor > 0.03f;
+
+            if (_moonLight != null)
+            {
+                // Dedicated soft cool-blue moonlight angled from above at dusk/night
+                float moonFade = Mathf.SmoothStep(0.18f, 0.85f, nightFactor);
+                _moonLight.intensity = moonFade * 0.44f * Mathf.Lerp(1f, 0.62f, _rainBlend);
+                _moonLight.enabled = _moonLight.intensity > 0.01f;
+            }
 
             RenderSettings.ambientSkyColor = Color.Lerp(new Color(0.08f, 0.11f, 0.18f), new Color(0.56f, 0.70f, 0.90f), dayFactor);
             RenderSettings.ambientEquatorColor = Color.Lerp(new Color(0.05f, 0.06f, 0.10f), new Color(0.42f, 0.46f, 0.52f), dayFactor);
@@ -305,10 +329,10 @@ namespace BusGame.Core
             }
 
             float dayFactor = Mathf.Clamp01(Mathf.Sin(((timeOfDayHours - 6f) / 24f) * Mathf.PI * 2f) * 1.4f + 0.15f);
-            Color clearFog = Color.Lerp(new Color(0.05f, 0.06f, 0.10f), new Color(0.66f, 0.75f, 0.86f), dayFactor);
-            Color thickFog = Color.Lerp(new Color(0.10f, 0.11f, 0.14f), new Color(0.68f, 0.71f, 0.74f), dayFactor);
+            Color clearFog = Color.Lerp(new Color(0.05f, 0.07f, 0.12f), new Color(0.68f, 0.77f, 0.88f), dayFactor);
+            Color thickFog = Color.Lerp(new Color(0.10f, 0.12f, 0.16f), new Color(0.70f, 0.73f, 0.76f), dayFactor);
             RenderSettings.fogColor = Color.Lerp(clearFog, thickFog, _fogBlend);
-            RenderSettings.fogDensity = Mathf.Lerp(0.00065f, 0.015f, _fogBlend);
+            RenderSettings.fogDensity = Mathf.Lerp(0.00085f, 0.015f, _fogBlend);
         }
 
         private static AudioClip GenerateRainLoopClip()

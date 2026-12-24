@@ -260,6 +260,11 @@ namespace BusGame.UI
             _minimap.Initialize(rawMap, map, bus.transform, shifter);
             Text coordsText = CreateLabel(minimapBox, "0.0000, 0.0000", 11, TextAnchor.MiddleCenter, new Vector2(0, -76), new Vector2(174, 20), color: new Color(0.84f, 0.88f, 0.95f));
 
+            // Required OpenStreetMap ODbL attribution credit (clear top-center, touches zero HUD buttons)
+            RectTransform osmCreditRt = CreatePanel(_hudPanel.transform, "OsmAttribution", new Vector2(0, -8), new Vector2(240, 20), new Vector2(0.5f, 1), new Vector2(0.5f, 1), new Color(0f, 0f, 0f, 0.35f));
+            osmCreditRt.pivot = new Vector2(0.5f, 1f);
+            CreateLabel(osmCreditRt, "© OpenStreetMap contributors", 11, TextAnchor.MiddleCenter, Vector2.zero, new Vector2(236, 18), color: new Color(0.92f, 0.94f, 0.96f, 0.88f));
+
             // Old Top-Center Cluster hidden (replaced by bottom-center BUSSID telemetry strip in NativeHudControlsUI)
             RectTransform cluster = CreatePanel(_hudPanel.transform, "ClusterBox", new Vector2(0, -14), new Vector2(360, 84), new Vector2(0.5f, 1), new Vector2(0.5f, 1), new Color(0.06f, 0.08f, 0.12f, 0.82f));
             cluster.gameObject.SetActive(false);

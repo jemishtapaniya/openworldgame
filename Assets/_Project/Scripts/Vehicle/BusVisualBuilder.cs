@@ -170,18 +170,13 @@ namespace BusGame.Vehicle
             AddPart(visual.transform, "DrlStripL", PrimitiveType.Cube, new Vector3(-0.92f, 0.78f, 5.77f), new Vector3(0.38f, 0.045f, 0.04f), drlMat, false, allRenderers);
             AddPart(visual.transform, "DrlStripR", PrimitiveType.Cube, new Vector3( 0.92f, 0.78f, 5.77f), new Vector3(0.38f, 0.045f, 0.04f), drlMat, false, allRenderers);
 
-            Light spotL = CreateSpotLight(visual.transform, "HeadSpotL", new Vector3(-0.92f, 0.92f, 5.86f));
-            Light spotR = CreateSpotLight(visual.transform, "HeadSpotR", new Vector3(0.92f, 0.92f, 5.86f));
+            Light spotL = CreateSpotLight(visual.transform, "HeadSpotL", new Vector3(-0.92f, 0.96f, 5.86f));
+            Light spotR = CreateSpotLight(visual.transform, "HeadSpotR", new Vector3(0.92f, 0.96f, 5.86f));
             Light domeLight = CreatePointLight(visual.transform, "CabinDomeLight", new Vector3(-0.15f, 2.75f, 3.2f));
             domeLight.enabled = true; // Subtle daylight fill so cabin view is never pitch-black
 
-            // Volumetric additive headlight beam cones for unmistakable real headlight presence
-            Material beamMat = MakeLightBeamMat();
-            GameObject beamL = CreateHeadlightBeamCone(visual.transform, "BeamConeL", new Vector3(-0.92f, 0.90f, 5.85f), beamMat);
-            GameObject beamR = CreateHeadlightBeamCone(visual.transform, "BeamConeR", new Vector3( 0.92f, 0.90f, 5.85f), beamMat);
-
-            // Real asphalt-illuminating glow lights for brake lights and turn indicators
-            Light brakeGlow = CreateColoredPointLight(visual.transform, "BrakeGlowLight", new Vector3(0f, 1.0f, -6.2f), new Color(1f, 0.08f, 0.05f), 9f, 5.5f);
+            // Real asphalt-illuminating glow lights for brake lights and turn indicators (zero fake transparent beam cones!)
+            Light brakeGlow = CreateColoredPointLight(visual.transform, "BrakeGlowLight", new Vector3(0f, 1.0f, -6.2f), new Color(1f, 0.08f, 0.05f), 10f, 6.5f);
             Light leftIndGlow = CreateColoredPointLight(visual.transform, "LeftIndGlow", new Vector3(-1.65f, 1.1f, -4.4f), new Color(1f, 0.55f, 0.04f), 8f, 4.8f);
             Light rightIndGlow = CreateColoredPointLight(visual.transform, "RightIndGlow", new Vector3( 1.65f, 1.1f, -4.4f), new Color(1f, 0.55f, 0.04f), 8f, 4.8f);
 
@@ -265,7 +260,7 @@ namespace BusGame.Vehicle
                 new[] { indFR, indRR, indSR1, indSR2, indSR3 },
                 doorA.transform, doorB.transform,
                 input);
-            lights.BindGlowExtras(new[] { beamL, beamR }, brakeGlow, leftIndGlow, rightIndGlow);
+            lights.BindGlowExtras(null, brakeGlow, leftIndGlow, rightIndGlow);
 
             BusController controller = root.AddComponent<BusController>();
             controller.BindParts(
@@ -379,14 +374,16 @@ namespace BusGame.Vehicle
             GameObject go = new GameObject(name);
             go.transform.SetParent(parent, false);
             go.transform.localPosition = localPos;
-            // Aim beams slightly downward so headlights illuminate the road asphalt ahead
-            go.transform.localRotation = Quaternion.Euler(8f, 0f, 0f);
+            // Low-beam default: forward and slightly down onto the road asphalt ahead
+            go.transform.localRotation = Quaternion.Euler(10f, 0f, 0f);
             Light l = go.AddComponent<Light>();
             l.type = LightType.Spot;
-            l.range = 85f;
-            l.spotAngle = 68f;
-            l.intensity = 9.5f;
-            l.color = new Color(1f, 0.95f, 0.84f);
+            l.range = 75f;
+            l.spotAngle = 66f;
+            l.innerSpotAngle = 36f;
+            l.intensity = 18f;
+            l.color = new Color(1f, 0.96f, 0.86f);
+            l.shadows = LightShadows.None;
             l.enabled = false;
             return l;
         }
@@ -417,86 +414,6 @@ namespace BusGame.Vehicle
             l.color = color;
             l.enabled = false;
             return l;
-        }
-
-        private static GameObject CreateHeadlightBeamCone(Transform parent, string name, Vector3 localPos, Material beamMat)
-        {
-            GameObject root = new GameObject(name);
-            root.transform.SetParent(parent, false);
-            root.transform.localPosition = localPos;
-            root.transform.localRotation = Quaternion.Euler(6f, 0f, 0f);
-
-            // Build open tapered cone mesh along +Z (0..18m)
-            const int segs = 12;
-            const float len = 18f;
-            const float rNear = 0.22f;
-            const float rFar = 3.2f;
-            var verts = new Vector3[segs * 2];
-            var uvs = new Vector2[segs * 2];
-            var tris = new int[segs * 6];
-            for (int i = 0; i < segs; i++)
-            {
-                float a = (i / (float)segs) * Mathf.PI * 2f;
-                float cx = Mathf.Cos(a);
-                float cy = Mathf.Sin(a);
-                verts[i * 2] = new Vector3(cx * rNear, cy * rNear, 0f);
-                verts[i * 2 + 1] = new Vector3(cx * rFar, cy * rFar, len);
-                uvs[i * 2] = new Vector2(i / (float)segs, 0f);
-                uvs[i * 2 + 1] = new Vector2(i / (float)segs, 1f);
-            }
-            int ti = 0;
-            for (int i = 0; i < segs; i++)
-            {
-                int n = (i + 1) % segs;
-                int a0 = i * 2, a1 = a0 + 1;
-                int b0 = n * 2, b1 = b0 + 1;
-                tris[ti++] = a0; tris[ti++] = b0; tris[ti++] = a1;
-                tris[ti++] = a1; tris[ti++] = b0; tris[ti++] = b1;
-            }
-            Mesh m = new Mesh { name = name };
-            m.vertices = verts;
-            m.uv = uvs;
-            m.triangles = tris;
-            m.RecalculateNormals();
-
-            GameObject cone = new GameObject("ConeMesh");
-            cone.transform.SetParent(root.transform, false);
-            cone.AddComponent<MeshFilter>().sharedMesh = m;
-            MeshRenderer r = cone.AddComponent<MeshRenderer>();
-            r.sharedMaterial = beamMat;
-            r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-            r.receiveShadows = false;
-            root.SetActive(false);
-            return root;
-        }
-
-        private static Material MakeLightBeamMat()
-        {
-            const int s = 64;
-            var tex = new Texture2D(1, s, TextureFormat.RGBA32, false) { wrapMode = TextureWrapMode.Clamp };
-            for (int y = 0; y < s; y++)
-            {
-                float t = y / (float)(s - 1);
-                float a = Mathf.Pow(1f - t, 1.8f) * 0.28f;
-                tex.SetPixel(0, y, new Color(1f, 0.96f, 0.84f, a));
-            }
-            tex.Apply();
-
-            Shader sh = UnityCompat.FindParticleShader();
-            Material mat = UnityCompat.CreateSafeMaterial(sh);
-            mat.mainTexture = tex;
-            if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", new Color(1f, 0.96f, 0.84f, 0.35f));
-            mat.color = new Color(1f, 0.96f, 0.84f, 0.35f);
-            if (mat.HasProperty("_Surface")) mat.SetFloat("_Surface", 1f);
-            if (mat.HasProperty("_Blend")) mat.SetFloat("_Blend", 2f); // Additive
-            if (mat.HasProperty("_ZWrite")) mat.SetFloat("_ZWrite", 0f);
-            if (mat.HasProperty("_Cull")) mat.SetInt("_Cull", (int)UnityEngine.Rendering.CullMode.Off);
-            if (mat.HasProperty("_SrcBlend")) mat.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.SrcAlpha);
-            if (mat.HasProperty("_DstBlend")) mat.SetInt("_DstBlend", (int)UnityEngine.Rendering.BlendMode.One);
-            mat.SetOverrideTag("RenderType", "Transparent");
-            mat.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
-            mat.renderQueue = (int)UnityEngine.Rendering.RenderQueue.Transparent + 3;
-            return mat;
         }
 
         private static Material MakeMat(Color color, float smoothness, float metallic)
