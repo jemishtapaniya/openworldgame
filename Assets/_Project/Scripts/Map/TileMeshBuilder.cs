@@ -4,8 +4,13 @@ using UnityEngine;
 namespace BusGame.Map
 {
     /// <summary>
-    /// Converts parsed OSM data + Elevation grids into optimized batched meshes for a 500m tile:
-    /// ground terrain, asphalt roads, sidewalks, extruded buildings with LODs, water, parks, and trees.
+    /// Converts parsed OSM data + smoothed Elevation grids into solid, optimized meshes per 500m tile:
+    /// - Priority-layered asphalt roads with circular unmarked junction aprons (zero Z-fighting!)
+    /// - Aligned raised concrete curbs and paved sidewalks
+    /// - Properly wound (outward-facing!) 3D buildings with plinth bases, roof parapets & rooftop penthouses
+    /// - Dead-end striped concrete Jersey barricades with warning beacons & solid colliders
+    /// - Strict intersection-free streetlights with night Point lights + golden ground glow pools
+    /// - Parks, reflective water, and multi-tier shade trees clear of all roads
     /// </summary>
     public static class TileMeshBuilder
     {
@@ -18,13 +23,72 @@ namespace BusGame.Map
         {
             GameObject root = new GameObject($"MapTile_{tile.Coord.x}_{tile.Coord.z}");
 
+            // Precompute node degrees and positions for clean junctions, barricades, and obstacle-free streetlights
+            var nodeDegrees = ComputeNodeDegrees(tile.Roads, out var nodePositions, out var nodeDirections);
+
             BuildGroundMesh(root.transform, tile.Coord, elevation, tileSizeMeters, materials.GroundMaterial);
-            BuildRoadsMesh(root.transform, tile.Roads, elevationService, tileSizeMeters, materials.RoadMaterial, materials.SidewalkMaterial);
-            BuildStreetFurniture(root.transform, tile.Roads, elevationService, tileSizeMeters, materials);
+            BuildRoadsAndJunctions(root.transform, tile.Roads, nodeDegrees, nodePositions, elevationService, tileSizeMeters, materials);
+            BuildDeadEndBarricades(root.transform, tile.Coord, tileSizeMeters, nodeDegrees, nodePositions, nodeDirections, elevationService, materials);
+            BuildStreetFurniture(root.transform, tile.Roads, nodeDegrees, nodePositions, elevationService, tileSizeMeters, materials);
             BuildAreasMesh(root.transform, tile.Areas, tile.Roads, elevationService, tileSizeMeters, materials);
             BuildBuildingsBatched(root.transform, tile.Buildings, tile.Roads, elevationService, tileSizeMeters, materials);
 
             return root;
+        }
+
+        private static Dictionary<long, int> ComputeNodeDegrees(
+            List<OsmRoad> roads,
+            out Dictionary<long, Vector3> nodePositions,
+            out Dictionary<long, Vector3> nodeInDirections)
+        {
+            var degrees = new Dictionary<long, int>();
+            nodePositions = new Dictionary<long, Vector3>();
+            nodeInDirections = new Dictionary<long, Vector3>();
+            if (roads == null) return degrees;
+
+            for (int r = 0; r < roads.Count; r++)
+            {
+                OsmRoad road = roads[r];
+                if (road.Points.Count < 2 || road.NodeIds.Count != road.Points.Count) continue;
+
+                for (int i = 0; i < road.Points.Count; i++)
+                {
+                    long nid = road.NodeIds[i];
+                    nodePositions[nid] = road.Points[i];
+                    if (!degrees.ContainsKey(nid)) degrees[nid] = 0;
+
+                    if (i > 0)
+                    {
+                        degrees[nid]++;
+                        Vector3 d = road.Points[i] - road.Points[i - 1];
+                        d.y = 0f;
+                        if (d.sqrMagnitude > 0.01f) nodeInDirections[nid] = d.normalized;
+                    }
+                    if (i < road.Points.Count - 1)
+                    {
+                        degrees[nid]++;
+                        if (!nodeInDirections.ContainsKey(nid))
+                        {
+                            Vector3 d = road.Points[i] - road.Points[i + 1];
+                            d.y = 0f;
+                            if (d.sqrMagnitude > 0.01f) nodeInDirections[nid] = d.normalized;
+                        }
+                    }
+                }
+            }
+            return degrees;
+        }
+
+        private static float GetRoadPriorityOffset(string hwType)
+        {
+            if (string.IsNullOrEmpty(hwType)) return 0f;
+            if (hwType.StartsWith("motorway")) return 0.055f;
+            if (hwType.StartsWith("trunk")) return 0.045f;
+            if (hwType.StartsWith("primary")) return 0.035f;
+            if (hwType.StartsWith("secondary")) return 0.025f;
+            if (hwType.StartsWith("tertiary")) return 0.015f;
+            if (hwType == "residential" || hwType == "unclassified") return 0.005f;
+            return -0.005f;
         }
 
         private static void BuildGroundMesh(
@@ -81,13 +145,14 @@ namespace BusGame.Map
             go.AddComponent<MeshCollider>().sharedMesh = mesh;
         }
 
-        private static void BuildRoadsMesh(
+        private static void BuildRoadsAndJunctions(
             Transform parent,
             List<OsmRoad> roads,
+            Dictionary<long, int> nodeDegrees,
+            Dictionary<long, Vector3> nodePositions,
             ElevationService elev,
             float tileSize,
-            Material roadMat,
-            Material sidewalkMat)
+            MapMaterialLibrary mats)
         {
             if (roads == null || roads.Count == 0) return;
 
@@ -103,13 +168,17 @@ namespace BusGame.Map
             var curbUvs = new List<Vector2>();
             var curbTris = new List<int>();
 
+            // Build road widths per junction node for smooth junction apron caps
+            var junctionRadius = new Dictionary<long, float>();
+
             for (int r = 0; r < roads.Count; r++)
             {
                 OsmRoad road = roads[r];
                 if (road.Points.Count < 2) continue;
 
                 float halfW = road.WidthMeters * 0.5f;
-                float swHalfW = halfW + 1.8f; // 1.8m sidewalk apron on each side
+                float swHalfW = halfW + 2.0f;
+                float layerY = 0.16f + GetRoadPriorityOffset(road.HighwayType);
                 float distAccum = 0f;
 
                 int baseRoadIdx = roadVerts.Count;
@@ -120,10 +189,26 @@ namespace BusGame.Map
                     Vector3 p = road.Points[i];
                     float y = elev.SampleHeight(p.x, p.z, tileSize);
 
+                    if (road.NodeIds.Count == road.Points.Count)
+                    {
+                        long nid = road.NodeIds[i];
+                        if (nodeDegrees.TryGetValue(nid, out int deg) && deg >= 3)
+                        {
+                            float existingR = junctionRadius.TryGetValue(nid, out float er) ? er : 0f;
+                            junctionRadius[nid] = Mathf.Max(existingR, halfW + 0.6f);
+                        }
+                    }
+
                     Vector3 tangent;
                     if (i == 0) tangent = road.Points[1] - p;
                     else if (i == road.Points.Count - 1) tangent = p - road.Points[i - 1];
-                    else tangent = road.Points[i + 1] - road.Points[i - 1];
+                    else
+                    {
+                        Vector3 d1 = (p - road.Points[i - 1]); d1.y = 0f;
+                        Vector3 d2 = (road.Points[i + 1] - p); d2.y = 0f;
+                        tangent = (d1.sqrMagnitude > 1e-4f ? d1.normalized : Vector3.forward) +
+                                  (d2.sqrMagnitude > 1e-4f ? d2.normalized : Vector3.forward);
+                    }
 
                     tangent.y = 0f;
                     if (tangent.sqrMagnitude < 1e-5f) tangent = Vector3.forward;
@@ -134,13 +219,11 @@ namespace BusGame.Map
                     if (i > 0) distAccum += Vector3.Distance(road.Points[i - 1], p);
                     float v = distAccum * 0.12f;
 
-                    // Asphalt ribbon raised cleanly above ground so terrain never pokes through
-                    roadVerts.Add(new Vector3(p.x, y + 0.16f, p.z) - right * halfW);
-                    roadVerts.Add(new Vector3(p.x, y + 0.16f, p.z) + right * halfW);
+                    roadVerts.Add(new Vector3(p.x, y + layerY, p.z) - right * halfW);
+                    roadVerts.Add(new Vector3(p.x, y + layerY, p.z) + right * halfW);
                     roadUvs.Add(new Vector2(0f, v));
                     roadUvs.Add(new Vector2(1f, v));
 
-                    // Sidewalk apron slightly below asphalt surface so road stays crisp
                     swVerts.Add(new Vector3(p.x, y + 0.08f, p.z) - right * swHalfW);
                     swVerts.Add(new Vector3(p.x, y + 0.08f, p.z) + right * swHalfW);
                     swUvs.Add(new Vector2(0f, v));
@@ -156,19 +239,130 @@ namespace BusGame.Map
                         swTris.Add(si); swTris.Add(si + 2); swTris.Add(si + 1);
                         swTris.Add(si + 1); swTris.Add(si + 2); swTris.Add(si + 3);
 
-                        // Raised concrete roadside curbs aligned precisely with the road tangent
+                        // Raised curbs only when edge does NOT lie inside another intersecting road
                         Vector3 prevPt = road.Points[i - 1];
                         float prevY = elev.SampleHeight(prevPt.x, prevPt.z, tileSize);
-                        AddAlignedCurb(curbVerts, curbUvs, curbTris, new Vector3(prevPt.x, prevY, prevPt.z), new Vector3(p.x, y, p.z), right, -(halfW + 0.06f), -0.24f);
-                        AddAlignedCurb(curbVerts, curbUvs, curbTris, new Vector3(prevPt.x, prevY, prevPt.z), new Vector3(p.x, y, p.z), right,  (halfW + 0.06f),  0.24f);
+                        Vector3 midPt = (prevPt + p) * 0.5f;
+                        Vector3 segDir = p - prevPt; segDir.y = 0f;
+                        if (segDir.sqrMagnitude > 4f)
+                        {
+                            Vector3 segRight = new Vector3(segDir.normalized.z, 0f, -segDir.normalized.x);
+                            Vector3 leftCheck = midPt - segRight * (halfW + 0.35f);
+                            Vector3 rightCheck = midPt + segRight * (halfW + 0.35f);
+                            if (!IsPointNearAnyOtherRoad(leftCheck, roads, road, extraMargin: 0.25f))
+                                AddAlignedCurb(curbVerts, curbUvs, curbTris, new Vector3(prevPt.x, prevY + 0.02f, prevPt.z), new Vector3(p.x, y + 0.02f, p.z), segRight, -(halfW + 0.04f), -0.24f);
+                            if (!IsPointNearAnyOtherRoad(rightCheck, roads, road, extraMargin: 0.25f))
+                                AddAlignedCurb(curbVerts, curbUvs, curbTris, new Vector3(prevPt.x, prevY + 0.02f, prevPt.z), new Vector3(p.x, y + 0.02f, p.z), segRight, (halfW + 0.04f), 0.24f);
+                        }
                     }
                 }
             }
 
-            CreateBatchedMeshObject(parent, "Roads", roadVerts, roadUvs, roadTris, roadMat, addCollider: true);
-            CreateBatchedMeshObject(parent, "Sidewalks", swVerts, swUvs, swTris, sidewalkMat, addCollider: true);
+            CreateBatchedMeshObject(parent, "Roads", roadVerts, roadUvs, roadTris, mats.RoadMaterial, addCollider: true);
+            CreateBatchedMeshObject(parent, "Sidewalks", swVerts, swUvs, swTris, mats.SidewalkMaterial, addCollider: true);
             if (curbVerts.Count > 0)
-                CreateBatchedMeshObject(parent, "RoadCurbs", curbVerts, curbUvs, curbTris, sidewalkMat, addCollider: false);
+                CreateBatchedMeshObject(parent, "RoadCurbs", curbVerts, curbUvs, curbTris, mats.SidewalkMaterial, addCollider: false);
+
+            // Smooth unmarked asphalt discs over multi-way intersections (removes overlapping lane dashes & gaps!)
+            if (junctionRadius.Count > 0)
+            {
+                var jVerts = new List<Vector3>();
+                var jUvs = new List<Vector2>();
+                var jTris = new List<int>();
+                const int segments = 14;
+
+                foreach (var kvp in junctionRadius)
+                {
+                    if (!nodePositions.TryGetValue(kvp.Key, out Vector3 center)) continue;
+                    float y = elev.SampleHeight(center.x, center.z, tileSize) + 0.22f;
+                    float radius = kvp.Value;
+
+                    int centerIdx = jVerts.Count;
+                    jVerts.Add(new Vector3(center.x, y, center.z));
+                    jUvs.Add(new Vector2(0.5f, 0.5f));
+
+                    for (int s = 0; s <= segments; s++)
+                    {
+                        float a = (s / (float)segments) * Mathf.PI * 2f;
+                        jVerts.Add(new Vector3(center.x + Mathf.Cos(a) * radius, y, center.z + Mathf.Sin(a) * radius));
+                        jUvs.Add(new Vector2(0.5f + Mathf.Cos(a) * 0.5f, 0.5f + Mathf.Sin(a) * 0.5f));
+                    }
+
+                    for (int s = 0; s < segments; s++)
+                    {
+                        jTris.Add(centerIdx);
+                        jTris.Add(centerIdx + s + 2);
+                        jTris.Add(centerIdx + s + 1);
+                    }
+                }
+
+                CreateBatchedMeshObject(parent, "RoadJunctionCaps", jVerts, jUvs, jTris, mats.JunctionAsphaltMaterial, addCollider: true);
+            }
+        }
+
+        private static void BuildDeadEndBarricades(
+            Transform parent,
+            TileCoord coord,
+            float tileSize,
+            Dictionary<long, int> nodeDegrees,
+            Dictionary<long, Vector3> nodePositions,
+            Dictionary<long, Vector3> nodeDirections,
+            ElevationService elev,
+            MapMaterialLibrary mats)
+        {
+            float cx = coord.x * tileSize;
+            float cz = coord.z * tileSize;
+            float edgeCutoff = tileSize * 0.5f - 24f;
+
+            GameObject barRoot = null;
+            int placed = 0;
+
+            foreach (var kvp in nodeDegrees)
+            {
+                if (kvp.Value != 1) continue; // Only true dead-end road tips
+                if (!nodePositions.TryGetValue(kvp.Key, out Vector3 endPos)) continue;
+
+                // Skip endpoints near tile borders because the road continues into the neighboring chunk
+                if (Mathf.Abs(endPos.x - cx) >= edgeCutoff || Mathf.Abs(endPos.z - cz) >= edgeCutoff)
+                    continue;
+
+                if (barRoot == null)
+                {
+                    barRoot = new GameObject("DeadEndBarricades");
+                    barRoot.transform.SetParent(parent, false);
+                }
+
+                Vector3 dir = nodeDirections.TryGetValue(kvp.Key, out Vector3 d) ? d : Vector3.forward;
+                float y = elev.SampleHeight(endPos.x, endPos.z, tileSize) + 0.16f;
+
+                GameObject barrierGo = new GameObject($"Barricade_{kvp.Key}");
+                barrierGo.transform.SetParent(barRoot.transform, false);
+                barrierGo.transform.position = new Vector3(endPos.x, y, endPos.z);
+                barrierGo.transform.rotation = Quaternion.LookRotation(dir, Vector3.up);
+
+                // Solid concrete Jersey barrier across the road end
+                GameObject wall = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                wall.name = "ConcreteBarrier";
+                wall.transform.SetParent(barrierGo.transform, false);
+                wall.transform.localPosition = new Vector3(0f, 0.55f, 0f);
+                wall.transform.localScale = new Vector3(6.4f, 1.1f, 0.65f);
+                wall.GetComponent<Renderer>().sharedMaterial = mats.BarricadeMaterial;
+
+                // Two glowing warning beacons on top of the barrier
+                for (int b = -1; b <= 1; b += 2)
+                {
+                    GameObject beacon = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+                    beacon.name = b < 0 ? "BeaconL" : "BeaconR";
+                    beacon.transform.SetParent(barrierGo.transform, false);
+                    beacon.transform.localPosition = new Vector3(b * 2.4f, 1.25f, 0f);
+                    beacon.transform.localScale = new Vector3(0.28f, 0.28f, 0.28f);
+                    Object.Destroy(beacon.GetComponent<Collider>());
+                    beacon.GetComponent<Renderer>().sharedMaterial = mats.BarricadeBeaconMaterial;
+                }
+
+                placed++;
+                if (placed >= 24) break;
+            }
         }
 
         private static void BuildAreasMesh(
@@ -204,7 +398,7 @@ namespace BusGame.Map
                 var targetTris = area.IsWater ? waterTris : parkTris;
 
                 int vOffset = targetVerts.Count;
-                float yOffset = area.IsWater ? -0.02f : 0.02f;
+                float yOffset = area.IsWater ? -0.05f : 0.02f;
 
                 for (int i = 0; i < area.FootprintXZ.Count; i++)
                 {
@@ -219,7 +413,6 @@ namespace BusGame.Map
                     targetTris.Add(vOffset + polyTris[t]);
                 }
 
-                // Scatter a few low-poly trees inside parks
                 if (!area.IsWater && area.FootprintXZ.Count >= 3)
                 {
                     Vector2 centroid = Vector2.zero;
@@ -231,8 +424,7 @@ namespace BusGame.Map
                         Vector2 pos2 = Vector2.Lerp(centroid, area.FootprintXZ[i], 0.55f);
                         float ty = elev.SampleHeight(pos2.x, pos2.y, tileSize);
                         Vector3 tp = new Vector3(pos2.x, ty, pos2.y);
-                        // NEVER place park trees on or touching any road
-                        if (roads == null || !IsPointNearAnyRoad(tp, roads, extraMargin: 2.8f))
+                        if (roads == null || !IsPointNearAnyRoad(tp, roads, extraMargin: 3.4f))
                             treePositions.Add(tp);
                     }
                 }
@@ -249,6 +441,8 @@ namespace BusGame.Map
         private static void BuildStreetFurniture(
             Transform parent,
             List<OsmRoad> roads,
+            Dictionary<long, int> nodeDegrees,
+            Dictionary<long, Vector3> nodePositions,
             ElevationService elev,
             float tileSize,
             MapMaterialLibrary mats)
@@ -265,17 +459,25 @@ namespace BusGame.Map
 
             var roadsideTrees = new List<Vector3>();
             var nightLightPositions = new List<Vector3>();
-            const int maxPointLightsPerTile = 12;
+            var nightGlowPositions = new List<Vector3>();
+            const int maxPointLightsPerTile = 16;
+
+            var junctionPts = new List<Vector2>();
+            foreach (var kvp in nodeDegrees)
+            {
+                if (kvp.Value >= 3 && nodePositions.TryGetValue(kvp.Key, out Vector3 jp))
+                    junctionPts.Add(new Vector2(jp.x, jp.z));
+            }
 
             for (int r = 0; r < roads.Count; r++)
             {
                 OsmRoad road = roads[r];
                 if (road.Points.Count < 2 || road.WidthMeters < 6.5f) continue;
 
-                float sideOffset = road.WidthMeters * 0.5f + 2.3f;
+                float sideOffset = road.WidthMeters * 0.5f + 2.6f;
                 float distAccum = 0f;
-                float nextLamp = 18f;
-                float nextTree = 34f;
+                float nextLamp = 20f;
+                float nextTree = 36f;
 
                 for (int i = 0; i < road.Points.Count - 1; i++)
                 {
@@ -284,7 +486,7 @@ namespace BusGame.Map
                     Vector3 seg = b - a;
                     seg.y = 0f;
                     float segLen = seg.magnitude;
-                    if (segLen < 4f) continue;
+                    if (segLen < 6f) { distAccum += segLen; continue; }
 
                     Vector3 dir = seg / segLen;
                     Vector3 right = new Vector3(dir.z, 0f, -dir.x);
@@ -295,20 +497,28 @@ namespace BusGame.Map
                         Vector3 p = Vector3.Lerp(a, b, t);
                         float y = elev.SampleHeight(p.x, p.z, tileSize);
                         Vector3 poleBase = new Vector3(p.x, y, p.z) + right * sideOffset;
-                        // Skip any streetlight that would land inside an intersecting road (generous clearance)
-                        if (!IsPointNearAnyRoad(poleBase, roads, extraMargin: 1.9f))
+
+                        // Keep pole strictly off EVERY road and away from EVERY intersection corner
+                        bool clearOfRoads = !IsPointNearAnyRoad(poleBase, roads, extraMargin: 2.3f);
+                        bool clearOfJunctions = !IsNearAnyJunction(poleBase, junctionPts, 11.5f);
+                        if (clearOfRoads && clearOfJunctions)
                         {
-                            AddBox(poleVerts, poleUvs, poleTris, poleBase + new Vector3(0f, 3.2f, 0f), new Vector3(0.20f, 6.4f, 0.20f));
-                            Vector3 armCenter = poleBase + new Vector3(0f, 6.3f, 0f) - right * 1.15f;
+                            AddBox(poleVerts, poleUvs, poleTris, poleBase + new Vector3(0f, 3.25f, 0f), new Vector3(0.20f, 6.5f, 0.20f));
+                            Vector3 armCenter = poleBase + new Vector3(0f, 6.4f, 0f) - right * 1.15f;
                             AddBox(poleVerts, poleUvs, poleTris, armCenter, new Vector3(2.3f, 0.16f, 0.20f));
                             Vector3 lampPos = armCenter - right * 0.85f + new Vector3(0f, -0.14f, 0f);
-                            AddBox(lampVerts, lampUvs, lampTris, lampPos, new Vector3(0.65f, 0.16f, 0.34f));
-                            if (road.WidthMeters >= 8f && nightLightPositions.Count < maxPointLightsPerTile && ((int)nextLamp % 76 == 18))
+                            AddBox(lampVerts, lampUvs, lampTris, lampPos, new Vector3(0.75f, 0.18f, 0.36f));
+
+                            if (nightGlowPositions.Count < 28)
                             {
-                                nightLightPositions.Add(lampPos + new Vector3(0f, -0.35f, 0f));
+                                nightGlowPositions.Add(new Vector3(lampPos.x, y + 0.28f, lampPos.z));
+                            }
+                            if (road.WidthMeters >= 7.5f && nightLightPositions.Count < maxPointLightsPerTile)
+                            {
+                                nightLightPositions.Add(lampPos + new Vector3(0f, -0.45f, 0f));
                             }
                         }
-                        nextLamp += 38f;
+                        nextLamp += 42f;
                     }
 
                     if (road.WidthMeters >= 8f)
@@ -318,10 +528,13 @@ namespace BusGame.Map
                             float t = (nextTree - distAccum) / segLen;
                             Vector3 p = Vector3.Lerp(a, b, t);
                             float y = elev.SampleHeight(p.x, p.z, tileSize);
-                            Vector3 treePos = new Vector3(p.x, y, p.z) - right * (sideOffset + 1.8f);
-                            if (!IsPointNearAnyRoad(treePos, roads, extraMargin: 2.8f))
+                            Vector3 treePos = new Vector3(p.x, y, p.z) - right * (sideOffset + 2.0f);
+                            if (!IsPointNearAnyRoad(treePos, roads, extraMargin: 3.4f) &&
+                                !IsNearAnyJunction(treePos, junctionPts, 13f))
+                            {
                                 roadsideTrees.Add(treePos);
-                            nextTree += 46f;
+                            }
+                            nextTree += 52f;
                         }
                     }
 
@@ -333,12 +546,14 @@ namespace BusGame.Map
                 CreateBatchedMeshObject(parent, "StreetLightPoles", poleVerts, poleUvs, poleTris, mats.StreetPoleMaterial, addCollider: true);
             if (lampVerts.Count > 0)
                 CreateBatchedMeshObject(parent, "StreetLightLamps", lampVerts, lampUvs, lampTris, mats.StreetLampMaterial, addCollider: false);
-            if (nightLightPositions.Count > 0)
+
+            if (nightLightPositions.Count > 0 || nightGlowPositions.Count > 0)
             {
                 GameObject lightsRoot = new GameObject("StreetNightLights");
                 lightsRoot.transform.SetParent(parent, false);
                 var switcher = lightsRoot.AddComponent<NightStreetLightGroup>();
-                var list = new List<Light>(nightLightPositions.Count);
+
+                var lightList = new List<Light>(nightLightPositions.Count);
                 for (int i = 0; i < nightLightPositions.Count; i++)
                 {
                     GameObject lg = new GameObject($"SLight_{i}");
@@ -346,39 +561,46 @@ namespace BusGame.Map
                     lg.transform.localPosition = nightLightPositions[i];
                     Light pl = lg.AddComponent<Light>();
                     pl.type = LightType.Point;
-                    pl.color = new Color(1f, 0.86f, 0.60f);
-                    pl.range = 24f;
-                    pl.intensity = 3.6f;
+                    pl.color = new Color(1f, 0.86f, 0.56f);
+                    pl.range = 30f;
+                    pl.intensity = 6.5f;
                     pl.enabled = false;
-                    list.Add(pl);
+                    lightList.Add(pl);
                 }
-                switcher.Bind(list.ToArray());
+
+                var glowList = new List<GameObject>(nightGlowPositions.Count);
+                for (int i = 0; i < nightGlowPositions.Count; i++)
+                {
+                    GameObject pool = GameObject.CreatePrimitive(PrimitiveType.Quad);
+                    pool.name = $"LightPool_{i}";
+                    pool.transform.SetParent(lightsRoot.transform, false);
+                    pool.transform.localPosition = nightGlowPositions[i];
+                    pool.transform.localRotation = Quaternion.Euler(90f, 0f, 0f);
+                    pool.transform.localScale = new Vector3(14f, 14f, 1f);
+                    Object.Destroy(pool.GetComponent<Collider>());
+                    Renderer pr = pool.GetComponent<Renderer>();
+                    pr.sharedMaterial = mats.StreetLightPoolMaterial;
+                    pr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                    pool.SetActive(false);
+                    glowList.Add(pool);
+                }
+
+                switcher.Bind(lightList.ToArray(), glowList.ToArray());
             }
+
             if (roadsideTrees.Count > 0)
                 BuildBatchedTrees(parent, roadsideTrees, mats, "Roadside");
         }
 
-        private static void BuildBatchedTrees(Transform parent, List<Vector3> positions, MapMaterialLibrary mats, string prefix = "Park")
+        private static bool IsNearAnyJunction(Vector3 pt, List<Vector2> junctions, float minRadius)
         {
-            var trunkVerts = new List<Vector3>();
-            var trunkUvs = new List<Vector2>();
-            var trunkTris = new List<int>();
-
-            var crownVerts = new List<Vector3>();
-            var crownUvs = new List<Vector2>();
-            var crownTris = new List<int>();
-
-            for (int i = 0; i < positions.Count; i++)
+            Vector2 p = new Vector2(pt.x, pt.z);
+            float rSq = minRadius * minRadius;
+            for (int i = 0; i < junctions.Count; i++)
             {
-                Vector3 p = positions[i];
-                AddBox(trunkVerts, trunkUvs, trunkTris, p + new Vector3(0f, 1.55f, 0f), new Vector3(0.46f, 3.1f, 0.46f));
-                // Two-tier fuller leafy canopy
-                AddBox(crownVerts, crownUvs, crownTris, p + new Vector3(0f, 3.85f, 0f), new Vector3(3.4f, 2.2f, 3.4f));
-                AddBox(crownVerts, crownUvs, crownTris, p + new Vector3(0f, 5.35f, 0f), new Vector3(2.2f, 1.6f, 2.2f));
+                if ((p - junctions[i]).sqrMagnitude < rSq) return true;
             }
-
-            CreateBatchedMeshObject(parent, $"{prefix}TreeTrunks", trunkVerts, trunkUvs, trunkTris, mats.TreeTrunkMaterial, addCollider: true);
-            CreateBatchedMeshObject(parent, $"{prefix}TreeFoliage", crownVerts, crownUvs, crownTris, mats.TreeFoliageMaterial, addCollider: false);
+            return false;
         }
 
         public static bool IsPointNearAnyRoad(Vector3 pt, List<OsmRoad> roads, float extraMargin)
@@ -399,6 +621,25 @@ namespace BusGame.Map
             return false;
         }
 
+        private static bool IsPointNearAnyOtherRoad(Vector3 pt, List<OsmRoad> roads, OsmRoad ignoreRoad, float extraMargin)
+        {
+            Vector2 p = new Vector2(pt.x, pt.z);
+            for (int r = 0; r < roads.Count; r++)
+            {
+                OsmRoad road = roads[r];
+                if (road == ignoreRoad) continue;
+                float clearDist = road.WidthMeters * 0.5f + extraMargin;
+                float clearSq = clearDist * clearDist;
+                for (int i = 0; i < road.Points.Count - 1; i++)
+                {
+                    Vector2 a = new Vector2(road.Points[i].x, road.Points[i].z);
+                    Vector2 b = new Vector2(road.Points[i + 1].x, road.Points[i + 1].z);
+                    if (DistanceSqToSegmentXZ(p, a, b) < clearSq) return true;
+                }
+            }
+            return false;
+        }
+
         private static float DistanceSqToSegmentXZ(Vector2 p, Vector2 a, Vector2 b)
         {
             Vector2 ab = b - a;
@@ -407,6 +648,28 @@ namespace BusGame.Map
             float t = Mathf.Clamp01(Vector2.Dot(p - a, ab) / lenSq);
             Vector2 closest = a + ab * t;
             return (p - closest).sqrMagnitude;
+        }
+
+        private static void BuildBatchedTrees(Transform parent, List<Vector3> positions, MapMaterialLibrary mats, string prefix = "Park")
+        {
+            var trunkVerts = new List<Vector3>();
+            var trunkUvs = new List<Vector2>();
+            var trunkTris = new List<int>();
+
+            var crownVerts = new List<Vector3>();
+            var crownUvs = new List<Vector2>();
+            var crownTris = new List<int>();
+
+            for (int i = 0; i < positions.Count; i++)
+            {
+                Vector3 p = positions[i];
+                AddBox(trunkVerts, trunkUvs, trunkTris, p + new Vector3(0f, 1.55f, 0f), new Vector3(0.46f, 3.1f, 0.46f));
+                AddBox(crownVerts, crownUvs, crownTris, p + new Vector3(0f, 3.85f, 0f), new Vector3(3.4f, 2.2f, 3.4f));
+                AddBox(crownVerts, crownUvs, crownTris, p + new Vector3(0f, 5.35f, 0f), new Vector3(2.2f, 1.6f, 2.2f));
+            }
+
+            CreateBatchedMeshObject(parent, $"{prefix}TreeTrunks", trunkVerts, trunkUvs, trunkTris, mats.TreeTrunkMaterial, addCollider: true);
+            CreateBatchedMeshObject(parent, $"{prefix}TreeFoliage", crownVerts, crownUvs, crownTris, mats.TreeFoliageMaterial, addCollider: false);
         }
 
         private static void BuildBuildingsBatched(
@@ -430,6 +693,14 @@ namespace BusGame.Map
                 wallTris[v] = new List<int>();
             }
 
+            var plinthVerts = new List<Vector3>();
+            var plinthUvs = new List<Vector2>();
+            var plinthTris = new List<int>();
+
+            var parapetVerts = new List<Vector3>();
+            var parapetUvs = new List<Vector2>();
+            var parapetTris = new List<int>();
+
             var roofVerts = new List<Vector3>();
             var roofUvs = new List<Vector2>();
             var roofTris = new List<int>();
@@ -442,14 +713,17 @@ namespace BusGame.Map
                 EnsureCounterClockwise(bld.FootprintXZ);
                 int variant = Mathf.Clamp(bld.ColorVariant, 0, variantCount - 1);
 
-                // Base terrain elevation at building centroid; skip if building overlaps a road corridor
                 Vector2 centroid = Vector2.zero;
                 for (int i = 0; i < bld.FootprintXZ.Count; i++) centroid += bld.FootprintXZ[i];
                 centroid /= bld.FootprintXZ.Count;
-                if (roads != null && IsPointNearAnyRoad(new Vector3(centroid.x, 0f, centroid.y), roads, extraMargin: 0.4f))
+                if (roads != null && IsPointNearAnyRoad(new Vector3(centroid.x, 0f, centroid.y), roads, extraMargin: 1.5f))
                     continue;
-                float baseY = elev.SampleHeight(centroid.x, centroid.y, tileSize) - 0.5f;
-                float topY = baseY + bld.HeightMeters + 0.5f;
+
+                float groundY = elev.SampleHeight(centroid.x, centroid.y, tileSize) - 0.5f;
+                float plinthH = Mathf.Min(2.4f, bld.HeightMeters * 0.25f);
+                float plinthTop = groundY + plinthH + 0.5f;
+                float topY = groundY + bld.HeightMeters + 0.5f;
+                float parapetTop = topY + 0.75f;
 
                 var wv = wallVerts[variant];
                 var wu = wallUvs[variant];
@@ -461,25 +735,17 @@ namespace BusGame.Map
                     Vector2 a = bld.FootprintXZ[i];
                     Vector2 c = bld.FootprintXZ[(i + 1) % n];
                     float edgeLen = Vector2.Distance(a, c);
-                    float uScale = Mathf.Max(1f, Mathf.Round(edgeLen / 5f));
-                    float vScale = Mathf.Max(1f, Mathf.Round(bld.HeightMeters / 3.2f));
+                    float uScale = Mathf.Max(1f, Mathf.Round(edgeLen / 5.5f));
+                    float vScale = Mathf.Max(1f, Mathf.Round((topY - plinthTop) / 3.2f));
 
-                    int vi = wv.Count;
-                    wv.Add(new Vector3(a.x, baseY, a.y));
-                    wv.Add(new Vector3(c.x, baseY, c.y));
-                    wv.Add(new Vector3(c.x, topY, c.y));
-                    wv.Add(new Vector3(a.x, topY, a.y));
-
-                    wu.Add(new Vector2(0f, 0f));
-                    wu.Add(new Vector2(uScale, 0f));
-                    wu.Add(new Vector2(uScale, vScale));
-                    wu.Add(new Vector2(0f, vScale));
-
-                    wt.Add(vi); wt.Add(vi + 1); wt.Add(vi + 2);
-                    wt.Add(vi); wt.Add(vi + 2); wt.Add(vi + 3);
+                    // Outward-facing wall winding in Unity left-handed coords: (vi, vi+2, vi+1) and (vi, vi+3, vi+2)
+                    // (Previously reversed, causing backface-culled paper-thin inside-out buildings!)
+                    AddOutwardWallQuad(plinthVerts, plinthUvs, plinthTris, a, c, groundY, plinthTop, uScale, 1f);
+                    AddOutwardWallQuad(wv, wu, wt, a, c, plinthTop, topY, uScale, vScale);
+                    AddOutwardWallQuad(parapetVerts, parapetUvs, parapetTris, a, c, topY, parapetTop, uScale, 0.3f);
                 }
 
-                // Roof
+                // Roof surface
                 List<int> rTris = TriangulatePolygon(bld.FootprintXZ);
                 int rOffset = roofVerts.Count;
                 for (int i = 0; i < n; i++)
@@ -491,6 +757,15 @@ namespace BusGame.Map
                 for (int t = 0; t < rTris.Count; t++)
                 {
                     roofTris.Add(rOffset + rTris[t]);
+                }
+
+                // Rooftop mechanical/stairwell penthouse on taller buildings
+                if (bld.HeightMeters >= 11f)
+                {
+                    float phH = 2.4f;
+                    AddBox(parapetVerts, parapetUvs, parapetTris,
+                        new Vector3(centroid.x, topY + phH * 0.5f, centroid.y),
+                        new Vector3(3.4f, phH, 2.8f));
                 }
             }
 
@@ -507,31 +782,53 @@ namespace BusGame.Map
                     wallVerts[v], wallUvs[v], wallTris[v],
                     mats.BuildingFacadeMaterials[v],
                     addCollider: true);
-                if (batchGo != null)
-                    renderers.Add(batchGo.GetComponent<Renderer>());
+                if (batchGo != null) renderers.Add(batchGo.GetComponent<Renderer>());
+            }
+
+            if (plinthVerts.Count > 0)
+            {
+                GameObject plinthGo = CreateBatchedMeshObject(buildingsRoot.transform, "BuildingPlinths", plinthVerts, plinthUvs, plinthTris, mats.BuildingPlinthMaterial, addCollider: true);
+                if (plinthGo != null) renderers.Add(plinthGo.GetComponent<Renderer>());
+            }
+
+            if (parapetVerts.Count > 0)
+            {
+                GameObject paraGo = CreateBatchedMeshObject(buildingsRoot.transform, "BuildingParapets", parapetVerts, parapetUvs, parapetTris, mats.BuildingParapetMaterial, addCollider: false);
+                if (paraGo != null) renderers.Add(paraGo.GetComponent<Renderer>());
             }
 
             if (roofVerts.Count > 0)
             {
-                GameObject roofGo = CreateBatchedMeshObject(
-                    buildingsRoot.transform,
-                    "BuildingRoofs",
-                    roofVerts, roofUvs, roofTris,
-                    mats.RoofMaterial,
-                    addCollider: false);
-                if (roofGo != null)
-                    renderers.Add(roofGo.GetComponent<Renderer>());
+                GameObject roofGo = CreateBatchedMeshObject(buildingsRoot.transform, "BuildingRoofs", roofVerts, roofUvs, roofTris, mats.RoofMaterial, addCollider: false);
+                if (roofGo != null) renderers.Add(roofGo.GetComponent<Renderer>());
             }
 
             if (renderers.Count > 0)
             {
                 LODGroup lod = buildingsRoot.AddComponent<LODGroup>();
-                lod.SetLODs(new[]
-                {
-                    new LOD(0.03f, renderers.ToArray())
-                });
+                lod.SetLODs(new[] { new LOD(0.03f, renderers.ToArray()) });
                 lod.RecalculateBounds();
             }
+        }
+
+        private static void AddOutwardWallQuad(
+            List<Vector3> verts, List<Vector2> uvs, List<int> tris,
+            Vector2 a, Vector2 c, float bottomY, float topY, float uScale, float vScale)
+        {
+            int vi = verts.Count;
+            verts.Add(new Vector3(a.x, bottomY, a.y));
+            verts.Add(new Vector3(c.x, bottomY, c.y));
+            verts.Add(new Vector3(c.x, topY, c.y));
+            verts.Add(new Vector3(a.x, topY, a.y));
+
+            uvs.Add(new Vector2(0f, 0f));
+            uvs.Add(new Vector2(uScale, 0f));
+            uvs.Add(new Vector2(uScale, vScale));
+            uvs.Add(new Vector2(0f, vScale));
+
+            // Proper outward-facing CW winding for CCW XZ footprint in Unity left-handed coords
+            tris.Add(vi); tris.Add(vi + 2); tris.Add(vi + 1);
+            tris.Add(vi); tris.Add(vi + 3); tris.Add(vi + 2);
         }
 
         private static GameObject CreateBatchedMeshObject(
@@ -576,7 +873,6 @@ namespace BusGame.Map
             Vector3 out0 = in0 + right * width;
             Vector3 out1 = in1 + right * width;
 
-            // Top face
             int v = verts.Count;
             verts.Add(in0 + Vector3.up * curbH);
             verts.Add(out0 + Vector3.up * curbH);
@@ -586,7 +882,6 @@ namespace BusGame.Map
             tris.Add(v); tris.Add(v + 2); tris.Add(v + 1);
             tris.Add(v); tris.Add(v + 3); tris.Add(v + 2);
 
-            // Inner vertical face facing asphalt
             int sv = verts.Count;
             verts.Add(in0);
             verts.Add(in0 + Vector3.up * curbH);
@@ -614,11 +909,11 @@ namespace BusGame.Map
 
             int[] faceIdx =
             {
-                0, 3, 2, 1, // Back
-                5, 6, 7, 4, // Front
-                4, 7, 3, 0, // Left
-                1, 2, 6, 5, // Right
-                3, 7, 6, 2  // Top
+                0, 3, 2, 1,
+                5, 6, 7, 4,
+                4, 7, 3, 0,
+                1, 2, 6, 5,
+                3, 7, 6, 2
             };
 
             for (int f = 0; f < 5; f++)
@@ -650,9 +945,6 @@ namespace BusGame.Map
             if (area < 0f) poly.Reverse();
         }
 
-        /// <summary>
-        /// Ear-clipping triangulation returning triangles wound upward (+Y normal) for XZ polygons.
-        /// </summary>
         private static List<int> TriangulatePolygon(List<Vector2> points)
         {
             var indices = new List<int>();

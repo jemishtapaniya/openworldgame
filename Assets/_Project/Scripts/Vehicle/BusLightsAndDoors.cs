@@ -33,6 +33,11 @@ namespace BusGame.Vehicle
         [SerializeField] private Renderer[] leftIndicatorMeshes;
         [SerializeField] private Renderer[] rightIndicatorMeshes;
 
+        private GameObject[] _headlightBeamCones;
+        private Light _brakeGlowLight;
+        private Light _leftIndGlowLight;
+        private Light _rightIndGlowLight;
+
         [Header("Passenger Doors")]
         [SerializeField] private Transform frontDoorLeafA;
         [SerializeField] private Transform frontDoorLeafB;
@@ -115,6 +120,14 @@ namespace BusGame.Vehicle
             _input.OnDoorsPressed += ToggleDoors;
         }
 
+        public void BindGlowExtras(GameObject[] beamCones, Light brakeGlow, Light leftIndGlow, Light rightIndGlow)
+        {
+            _headlightBeamCones = beamCones;
+            _brakeGlowLight = brakeGlow;
+            _leftIndGlowLight = leftIndGlow;
+            _rightIndGlowLight = rightIndGlow;
+        }
+
         public void ToggleHeadlights()
         {
             _headlightMode = (HeadlightMode)(((int)_headlightMode + 1) % 3);
@@ -127,16 +140,31 @@ namespace BusGame.Vehicle
                 {
                     if (headlightSpots[i] == null) continue;
                     headlightSpots[i].enabled = on;
-                    headlightSpots[i].range = high ? 125f : 72f;
-                    headlightSpots[i].intensity = high ? 15f : 8f;
-                    headlightSpots[i].spotAngle = high ? 74f : 58f;
+                    headlightSpots[i].range = high ? 140f : 80f;
+                    headlightSpots[i].intensity = high ? 20f : 11f;
+                    headlightSpots[i].spotAngle = high ? 78f : 62f;
                 }
             }
-            if (cabinDomeLight != null) cabinDomeLight.enabled = on || _doorsOpen;
+
+            if (_headlightBeamCones != null)
+            {
+                for (int i = 0; i < _headlightBeamCones.Length; i++)
+                {
+                    if (_headlightBeamCones[i] == null) continue;
+                    _headlightBeamCones[i].SetActive(on);
+                    _headlightBeamCones[i].transform.localScale = high
+                        ? new Vector3(1.25f, 1.0f, 1.85f)
+                        : new Vector3(1.0f, 0.85f, 1.0f);
+                }
+            }
+
+            if (cabinDomeLight != null) cabinDomeLight.enabled = on || _doorsOpen || true;
             SetEmissive(headlightMeshes, on,
-                onBase: new Color(1f, 0.98f, 0.90f),
+                onBase: new Color(1f, 0.99f, 0.92f),
                 offBase: new Color(0.76f, 0.78f, 0.80f),
-                emission: new Color(1f, 0.96f, 0.85f) * (high ? 4.5f : 2.8f));
+                emission: new Color(1f, 0.96f, 0.85f) * (high ? 6.0f : 3.4f));
+
+            RefreshBrakeAndTailLights();
         }
 
         public void ToggleLeftIndicator()
@@ -168,10 +196,22 @@ namespace BusGame.Vehicle
         {
             if (_brakeOn == active) return;
             _brakeOn = active;
-            SetEmissive(brakeLightMeshes, active,
-                onBase: new Color(1f, 0.08f, 0.06f),
-                offBase: new Color(0.45f, 0.05f, 0.05f),
-                emission: new Color(1f, 0.08f, 0.04f) * 3.8f);
+            RefreshBrakeAndTailLights();
+        }
+
+        private void RefreshBrakeAndTailLights()
+        {
+            bool lit = _brakeOn || HeadlightsOn;
+            if (_brakeGlowLight != null)
+            {
+                _brakeGlowLight.enabled = lit;
+                _brakeGlowLight.intensity = _brakeOn ? 6.5f : 2.0f;
+                _brakeGlowLight.range = _brakeOn ? 11f : 5.5f;
+            }
+            SetEmissive(brakeLightMeshes, lit,
+                onBase: _brakeOn ? new Color(1f, 0.08f, 0.05f) : new Color(0.75f, 0.06f, 0.05f),
+                offBase: new Color(0.42f, 0.04f, 0.04f),
+                emission: new Color(1f, 0.06f, 0.04f) * (_brakeOn ? 5.5f : 1.6f));
         }
 
         public void SetReverseLights(bool active)
@@ -228,12 +268,15 @@ namespace BusGame.Vehicle
         {
             bool leftOn = _blinkPhase && (_indicatorState == IndicatorState.Left || _indicatorState == IndicatorState.Hazard);
             bool rightOn = _blinkPhase && (_indicatorState == IndicatorState.Right || _indicatorState == IndicatorState.Hazard);
-            Color amberEmit = new Color(1f, 0.55f, 0.02f) * 4.5f;
-            Color amberOnBase = new Color(1f, 0.68f, 0.05f);
+            Color amberEmit = new Color(1f, 0.56f, 0.02f) * 6.0f;
+            Color amberOnBase = new Color(1f, 0.72f, 0.06f);
             Color amberOffBase = new Color(0.55f, 0.30f, 0.04f);
 
             SetEmissive(leftIndicatorMeshes, leftOn, amberOnBase, amberOffBase, amberEmit);
             SetEmissive(rightIndicatorMeshes, rightOn, amberOnBase, amberOffBase, amberEmit);
+
+            if (_leftIndGlowLight != null) _leftIndGlowLight.enabled = leftOn;
+            if (_rightIndGlowLight != null) _rightIndGlowLight.enabled = rightOn;
         }
 
         private static void SetEmissive(Renderer[] renderers, bool on, Color emission)

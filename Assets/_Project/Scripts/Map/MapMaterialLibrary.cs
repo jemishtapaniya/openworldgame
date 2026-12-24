@@ -4,14 +4,15 @@ using UnityEngine;
 namespace BusGame.Map
 {
     /// <summary>
-    /// Creates and caches GPU-instanced URP PBR materials with crisp 256x256 procedural textures
-    /// for asphalt roads, paved sidewalks, grass parks, reflective water, rooftops, and
-    /// 4 distinct architectural building facades (with warm night-lit window emission).
+    /// Creates and caches GPU-instanced URP PBR materials with crisp procedural textures
+    /// for asphalt roads, paved sidewalks, grass parks, reflective water, rooftops,
+    /// building plinths, dead-end barricades, night light glow pools, and 4 architectural facades.
     /// </summary>
     public class MapMaterialLibrary
     {
         public Material GroundMaterial { get; private set; }
         public Material RoadMaterial { get; private set; }
+        public Material JunctionAsphaltMaterial { get; private set; }
         public Material SidewalkMaterial { get; private set; }
         public Material WaterMaterial { get; private set; }
         public Material ParkMaterial { get; private set; }
@@ -19,6 +20,11 @@ namespace BusGame.Map
         public Material TreeFoliageMaterial { get; private set; }
         public Material StreetPoleMaterial { get; private set; }
         public Material StreetLampMaterial { get; private set; }
+        public Material StreetLightPoolMaterial { get; private set; }
+        public Material BarricadeMaterial { get; private set; }
+        public Material BarricadeBeaconMaterial { get; private set; }
+        public Material BuildingPlinthMaterial { get; private set; }
+        public Material BuildingParapetMaterial { get; private set; }
         public Material[] BuildingFacadeMaterials { get; private set; }
         public Material RoofMaterial { get; private set; }
 
@@ -40,6 +46,10 @@ namespace BusGame.Map
                 if (RoadMaterial.HasProperty("_BumpScale")) RoadMaterial.SetFloat("_BumpScale", 0.55f);
             }
 
+            // Plain unmarked tarmac for intersection aprons so lane dashes never overlap awkwardly
+            JunctionAsphaltMaterial = CreateInstancedMaterial(lit, Color.white, 0.42f, 0f);
+            JunctionAsphaltMaterial.mainTexture = GeneratePlainAsphaltTexture();
+
             SidewalkMaterial = CreateInstancedMaterial(lit, Color.white, 0.16f, 0f);
             SidewalkMaterial.mainTexture = GenerateSidewalkTexture();
 
@@ -51,8 +61,20 @@ namespace BusGame.Map
             TreeFoliageMaterial = CreateInstancedMaterial(lit, new Color(0.16f, 0.34f, 0.15f), 0.12f, 0f);
 
             StreetPoleMaterial = CreateInstancedMaterial(lit, new Color(0.24f, 0.26f, 0.29f), 0.6f, 0.72f);
-            StreetLampMaterial = CreateInstancedMaterial(lit, new Color(1f, 0.94f, 0.78f), 0.85f, 0f);
+            StreetLampMaterial = CreateInstancedMaterial(lit, new Color(1f, 0.95f, 0.80f), 0.85f, 0f);
 
+            StreetLightPoolMaterial = CreateTransparentGlowMaterial(new Color(1f, 0.86f, 0.52f, 0.45f), GenerateRadialGlowTexture());
+
+            BarricadeMaterial = CreateInstancedMaterial(lit, Color.white, 0.25f, 0f);
+            BarricadeMaterial.mainTexture = GenerateBarricadeStripeTexture();
+
+            BarricadeBeaconMaterial = CreateInstancedMaterial(lit, new Color(1f, 0.35f, 0.05f), 0.85f, 0f);
+            BarricadeBeaconMaterial.EnableKeyword("_EMISSION");
+            if (BarricadeBeaconMaterial.HasProperty("_EmissionColor"))
+                BarricadeBeaconMaterial.SetColor("_EmissionColor", new Color(1f, 0.32f, 0.04f) * 3.0f);
+
+            BuildingPlinthMaterial = CreateInstancedMaterial(lit, new Color(0.26f, 0.27f, 0.29f), 0.20f, 0.05f);
+            BuildingParapetMaterial = CreateInstancedMaterial(lit, new Color(0.56f, 0.55f, 0.52f), 0.18f, 0f);
             RoofMaterial = CreateInstancedMaterial(lit, new Color(0.32f, 0.33f, 0.35f), 0.16f, 0f);
 
             Color[] wallColors =
@@ -74,17 +96,18 @@ namespace BusGame.Map
 
         public void SetRoadWetness(float wetness01)
         {
+            float smoothness = Mathf.Lerp(0.42f, 0.90f, Mathf.Clamp01(wetness01));
             if (RoadMaterial != null && RoadMaterial.HasProperty("_Smoothness"))
-            {
-                RoadMaterial.SetFloat("_Smoothness", Mathf.Lerp(0.38f, 0.90f, Mathf.Clamp01(wetness01)));
-            }
+                RoadMaterial.SetFloat("_Smoothness", smoothness);
+            if (JunctionAsphaltMaterial != null && JunctionAsphaltMaterial.HasProperty("_Smoothness"))
+                JunctionAsphaltMaterial.SetFloat("_Smoothness", smoothness);
         }
 
         public void SetBuildingNightEmission(float nightFactor01)
         {
             if (BuildingFacadeMaterials != null)
             {
-                Color emit = new Color(1f, 0.86f, 0.56f) * (nightFactor01 * 0.52f);
+                Color emit = new Color(1f, 0.86f, 0.56f) * (nightFactor01 * 0.62f);
                 for (int i = 0; i < BuildingFacadeMaterials.Length; i++)
                 {
                     BuildingFacadeMaterials[i].EnableKeyword("_EMISSION");
@@ -95,9 +118,12 @@ namespace BusGame.Map
 
             if (StreetLampMaterial != null)
             {
+                Color lampBase = Color.Lerp(new Color(0.86f, 0.87f, 0.88f), new Color(1f, 0.96f, 0.78f), nightFactor01);
+                if (StreetLampMaterial.HasProperty("_BaseColor")) StreetLampMaterial.SetColor("_BaseColor", lampBase);
+                StreetLampMaterial.color = lampBase;
                 StreetLampMaterial.EnableKeyword("_EMISSION");
                 if (StreetLampMaterial.HasProperty("_EmissionColor"))
-                    StreetLampMaterial.SetColor("_EmissionColor", new Color(1f, 0.92f, 0.70f) * (0.4f + nightFactor01 * 2.8f));
+                    StreetLampMaterial.SetColor("_EmissionColor", new Color(1f, 0.88f, 0.55f) * (nightFactor01 * 5.5f));
             }
         }
 
@@ -110,6 +136,101 @@ namespace BusGame.Map
             if (mat.HasProperty("_Smoothness")) mat.SetFloat("_Smoothness", smoothness);
             if (mat.HasProperty("_Metallic")) mat.SetFloat("_Metallic", metallic);
             return mat;
+        }
+
+        private static Material CreateTransparentGlowMaterial(Color tint, Texture2D tex)
+        {
+            Shader s = UnityCompat.FindParticleShader();
+            Material mat = UnityCompat.CreateSafeMaterial(s);
+            mat.mainTexture = tex;
+            if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", tint);
+            mat.color = tint;
+            if (mat.HasProperty("_Surface")) mat.SetFloat("_Surface", 1f);
+            if (mat.HasProperty("_Blend")) mat.SetFloat("_Blend", 2f); // Additive blend
+            if (mat.HasProperty("_ZWrite")) mat.SetFloat("_ZWrite", 0f);
+            if (mat.HasProperty("_SrcBlend")) mat.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.SrcAlpha);
+            if (mat.HasProperty("_DstBlend")) mat.SetInt("_DstBlend", (int)UnityEngine.Rendering.BlendMode.One);
+            mat.SetOverrideTag("RenderType", "Transparent");
+            mat.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+            mat.renderQueue = (int)UnityEngine.Rendering.RenderQueue.Transparent + 2;
+            return mat;
+        }
+
+        private static Texture2D GenerateRadialGlowTexture()
+        {
+            const int s = 64;
+            var tex = new Texture2D(s, s, TextureFormat.RGBA32, false)
+            {
+                wrapMode = TextureWrapMode.Clamp,
+                filterMode = FilterMode.Bilinear
+            };
+            var px = new Color[s * s];
+            float c = (s - 1) * 0.5f;
+            for (int y = 0; y < s; y++)
+            {
+                for (int x = 0; x < s; x++)
+                {
+                    float d = Mathf.Sqrt((x - c) * (x - c) + (y - c) * (y - c)) / c;
+                    float a = Mathf.Clamp01(1f - d);
+                    a = a * a;
+                    px[y * s + x] = new Color(1f, 0.90f, 0.62f, a);
+                }
+            }
+            tex.SetPixels(px);
+            tex.Apply();
+            return tex;
+        }
+
+        private static Texture2D GenerateBarricadeStripeTexture()
+        {
+            const int w = 128, h = 64;
+            var tex = new Texture2D(w, h, TextureFormat.RGBA32, true)
+            {
+                wrapMode = TextureWrapMode.Repeat,
+                filterMode = FilterMode.Bilinear
+            };
+            var px = new Color[w * h];
+            Color orange = new Color(0.95f, 0.36f, 0.05f, 1f);
+            Color white = new Color(0.92f, 0.92f, 0.90f, 1f);
+            Color concrete = new Color(0.50f, 0.51f, 0.52f, 1f);
+
+            for (int y = 0; y < h; y++)
+            {
+                for (int x = 0; x < w; x++)
+                {
+                    if (y < 22)
+                        px[y * w + x] = concrete;
+                    else
+                    {
+                        bool stripe = ((x + y) / 20) % 2 == 0;
+                        px[y * w + x] = stripe ? orange : white;
+                    }
+                }
+            }
+            tex.SetPixels(px);
+            tex.Apply();
+            return tex;
+        }
+
+        private static Texture2D GeneratePlainAsphaltTexture()
+        {
+            const int s = 128;
+            var tex = new Texture2D(s, s, TextureFormat.RGBA32, true)
+            {
+                wrapMode = TextureWrapMode.Repeat,
+                filterMode = FilterMode.Bilinear
+            };
+            var px = new Color[s * s];
+            var rng = new System.Random(155);
+            for (int i = 0; i < px.Length; i++)
+            {
+                float g = ((float)rng.NextDouble() - 0.5f) * 0.05f;
+                float v = 0.145f + g;
+                px[i] = new Color(v, v + 0.004f, v + 0.010f, 1f);
+            }
+            tex.SetPixels(px);
+            tex.Apply();
+            return tex;
         }
 
         private static Texture2D GenerateAsphaltNormalMap()
@@ -247,7 +368,7 @@ namespace BusGame.Map
             bool[,] litWindow = new bool[4, 4];
             for (int r = 0; r < 4; r++)
                 for (int c = 0; c < 4; c++)
-                    litWindow[r, c] = rng.NextDouble() < 0.32;
+                    litWindow[r, c] = rng.NextDouble() < 0.34;
 
             for (int y = 0; y < size; y++)
             {
@@ -271,7 +392,6 @@ namespace BusGame.Map
                             : (lit
                                 ? new Color(0.55f, 0.48f, 0.34f, 1f)
                                 : new Color(0.14f * grad, 0.21f * grad, 0.30f * grad, 1f));
-                        // Vertical window mullion
                         if (cellX == 31 || cellX == 32) win *= 0.65f;
                         px[y * size + x] = win;
                     }

@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using BusGame.Core;
+using BusGame.Vehicle;
 using UnityEngine;
 
 namespace BusGame.Traffic
@@ -13,11 +14,34 @@ namespace BusGame.Traffic
 
     /// <summary>
     /// Individual AI vehicle (Car, Truck, or Bike) navigating the OSM RoadGraph.
-    /// Follows lanes, obeys speed limits, slows for sharp curves, stops at red traffic signals
-    /// and junctions, and maintains safe IDM-style following gaps behind vehicles and the player bus.
+    /// Follows lanes, obeys speed limits, slows for curves, stops at red traffic signals
+    /// and junctions, maintains safe IDM gaps, drives realistic headlights/brake/indicator lights,
+    /// and smoothly pulls aside on broad roads (&gt;= 7.5 m) when the player bus honks behind it.
     /// </summary>
     public class TrafficVehicleAI : MonoBehaviour
     {
+        private const float BroadRoadWidthThreshold = 7.5f;
+        private const float HornDetectRange = 42f;
+        private const float HornYieldHoldDuration = 2.5f;
+
+        private static readonly int BaseColorId = Shader.PropertyToID("_BaseColor");
+        private static readonly int ColorId = Shader.PropertyToID("_Color");
+        private static readonly int EmissionColorId = Shader.PropertyToID("_EmissionColor");
+
+        private static readonly Color HeadOffBase = new Color(0.76f, 0.78f, 0.80f);
+        private static readonly Color HeadOnBase = new Color(1.0f, 0.98f, 0.86f);
+        private static readonly Color HeadOnEmit = new Color(1.0f, 0.95f, 0.80f) * 3.8f;
+
+        private static readonly Color TailOffBase = new Color(0.42f, 0.05f, 0.05f);
+        private static readonly Color TailRunBase = new Color(0.78f, 0.08f, 0.06f);
+        private static readonly Color TailRunEmit = new Color(0.95f, 0.08f, 0.05f) * 1.6f;
+        private static readonly Color BrakeOnBase = new Color(1.0f, 0.14f, 0.08f);
+        private static readonly Color BrakeOnEmit = new Color(1.0f, 0.12f, 0.06f) * 5.2f;
+
+        private static readonly Color IndOffBase = new Color(0.46f, 0.25f, 0.04f);
+        private static readonly Color IndOnBase = new Color(1.0f, 0.64f, 0.04f);
+        private static readonly Color IndOnEmit = new Color(1.0f, 0.56f, 0.02f) * 4.6f;
+
         public TrafficVehicleType VehicleType { get; private set; }
         public float VehicleLength { get; private set; }
 
@@ -28,7 +52,28 @@ namespace BusGame.Traffic
         private float _maxAccel = 3.2f;
         private float _maxBrake = 7.5f;
         private Transform _playerBus;
+        private BusInputProvider _busInput;
         private List<TrafficVehicleAI> _activePeers;
+
+        // Horn yield state
+        private float _hornYieldTimer;
+        private float _hornYieldOffset;
+        private float _hornYieldTargetOffset;
+        private bool _isYieldingToHorn;
+
+        // Lighting state
+        private TrafficVehicleLightsRef _lights;
+        private MaterialPropertyBlock _mpb;
+        private bool _headlightsOn;
+        private bool _braking;
+        private bool _leftIndActive;
+        private bool _rightIndActive;
+        private bool _lastHeadState;
+        private bool _lastBrakeState;
+        private bool _lastRunState;
+        private bool _lastLeftIndState;
+        private bool _lastRightIndState;
+        private bool _lightsDirty = true;
 
         public void ConfigureType(TrafficVehicleType type)
         {
@@ -53,16 +98,35 @@ namespace BusGame.Traffic
             }
         }
 
-        public void SpawnOnEdge(RoadGraphEdge edge, float startOffsetMeters, Transform playerBus, List<TrafficVehicleAI> peers)
+        public void BindLights(TrafficVehicleLightsRef lights)
+        {
+            _lights = lights;
+            if (_mpb == null) _mpb = new MaterialPropertyBlock();
+            _lightsDirty = true;
+            ApplyLightVisuals(force: true);
+        }
+
+        public void SpawnOnEdge(
+            RoadGraphEdge edge,
+            float startOffsetMeters,
+            Transform playerBus,
+            List<TrafficVehicleAI> peers,
+            BusInputProvider busInput = null)
         {
             _currentEdge = edge;
             _edgeProgressMeters = Mathf.Clamp(startOffsetMeters, 0f, Mathf.Max(0f, edge.Length - 1f));
             _playerBus = playerBus;
+            _busInput = busInput;
             _activePeers = peers;
             _currentSpeedMps = edge.SpeedLimitMps * 0.65f;
+            _hornYieldTimer = 0f;
+            _hornYieldOffset = 0f;
+            _hornYieldTargetOffset = 0f;
+            _isYieldingToHorn = false;
             _nextEdge = ChooseNextEdge(edge);
+            _lightsDirty = true;
 
-            Vector3 pos = GetLanePosition(edge, _edgeProgressMeters);
+            Vector3 pos = GetLanePosition(edge, _edgeProgressMeters, 0f);
             transform.position = pos;
             if (edge.Direction.sqrMagnitude > 0.001f)
                 transform.rotation = Quaternion.LookRotation(edge.Direction, Vector3.up);
@@ -75,32 +139,56 @@ namespace BusGame.Traffic
             float dt = Time.deltaTime;
             float targetSpeed = _currentEdge.SpeedLimitMps;
 
-            // 1. Slow down ahead of sharp curves
+            // 0. Check player bus horn yielding rule (give way on broad roads only!)
+            UpdateHornYield(dt);
+            if (_isYieldingToHorn)
+            {
+                targetSpeed = Mathf.Min(targetSpeed, 5.5f);
+            }
+
+            // 1. Slow down ahead of sharp curves & activate turn indicator
             float distToEnd = Mathf.Max(0f, _currentEdge.Length - _edgeProgressMeters);
+            _leftIndActive = false;
+            _rightIndActive = false;
+
             if (_nextEdge != null)
             {
                 float dot = Vector3.Dot(_currentEdge.Direction, _nextEdge.Direction);
-                if (dot < 0.85f && distToEnd < 24f)
+                if (dot < 0.85f && distToEnd < 35f)
                 {
-                    float curveSpeed = Mathf.Lerp(5.5f, _currentEdge.SpeedLimitMps, Mathf.InverseLerp(-0.2f, 0.85f, dot));
-                    targetSpeed = Mathf.Min(targetSpeed, curveSpeed);
+                    float crossY = Vector3.Cross(_currentEdge.Direction, _nextEdge.Direction).y;
+                    if (crossY > 0.05f) _rightIndActive = true;
+                    else if (crossY < -0.05f) _leftIndActive = true;
+
+                    if (distToEnd < 26f)
+                    {
+                        float curveSpeed = Mathf.Lerp(5.5f, _currentEdge.SpeedLimitMps, Mathf.InverseLerp(-0.2f, 0.85f, dot));
+                        targetSpeed = Mathf.Min(targetSpeed, curveSpeed);
+                    }
                 }
             }
 
-            // 2. Stop at red/yellow traffic signals or yield briefly at busy junctions
+            // Indicate toward outer curb while pulling aside for the player bus horn
+            if (_isYieldingToHorn)
+            {
+                if (GameSettings.Current.rightHandTraffic) _rightIndActive = true;
+                else _leftIndActive = true;
+            }
+
+            // 2. Stop strictly at red/yellow traffic signals or yield briefly at busy junctions
             if (_currentEdge.To != null)
             {
                 if (_currentEdge.To.Signal != null)
                 {
                     SignalLightColor sig = _currentEdge.To.Signal.GetStateForDirection(_currentEdge.Direction);
-                    if (sig != SignalLightColor.Green && distToEnd < 22f && distToEnd > 2.5f)
+                    if (sig != SignalLightColor.Green && distToEnd < 24f && distToEnd > 2.0f)
                     {
-                        float stopScale = Mathf.Clamp01((distToEnd - 5.5f) / 14f);
+                        float stopScale = Mathf.Clamp01((distToEnd - 5.5f) / 15f);
                         targetSpeed = Mathf.Min(targetSpeed, targetSpeed * stopScale);
-                        if (distToEnd < 6.5f) targetSpeed = 0f;
+                        if (distToEnd < 6.8f) targetSpeed = 0f;
                     }
                 }
-                else if (_currentEdge.To.IsJunction && distToEnd < 10f && distToEnd > 2f)
+                else if (_currentEdge.To.IsJunction && distToEnd < 11f && distToEnd > 2f)
                 {
                     targetSpeed = Mathf.Min(targetSpeed, 6.5f);
                 }
@@ -117,6 +205,7 @@ namespace BusGame.Traffic
             }
 
             // Smooth acceleration / braking
+            _braking = (_currentSpeedMps > targetSpeed + 0.6f) || (_currentSpeedMps < 0.5f);
             if (_currentSpeedMps < targetSpeed)
                 _currentSpeedMps = Mathf.MoveTowards(_currentSpeedMps, targetSpeed, _maxAccel * dt);
             else
@@ -130,7 +219,6 @@ namespace BusGame.Traffic
                 float overflow = _edgeProgressMeters - _currentEdge.Length;
                 if (_nextEdge == null)
                 {
-                    // Reverse back along opposite edge if dead-end, or despawn cleanly
                     RoadGraphEdge fallback = FindAnyOutgoing(_currentEdge.To, _currentEdge.From);
                     if (fallback == null)
                     {
@@ -148,13 +236,118 @@ namespace BusGame.Traffic
                 _nextEdge = ChooseNextEdge(_currentEdge);
             }
 
-            Vector3 targetPos = GetLanePosition(_currentEdge, _edgeProgressMeters);
+            Vector3 targetPos = GetLanePosition(_currentEdge, _edgeProgressMeters, _hornYieldOffset);
             transform.position = Vector3.Lerp(transform.position, targetPos, Mathf.Clamp01(dt * 12f));
 
             if (_currentEdge.Direction.sqrMagnitude > 0.001f)
             {
                 Quaternion targetRot = Quaternion.LookRotation(_currentEdge.Direction, Vector3.up);
                 transform.rotation = Quaternion.Slerp(transform.rotation, targetRot, Mathf.Clamp01(dt * 8f));
+            }
+
+            // Update headlights, brake lights & blinking turn indicators
+            _headlightsOn = EnvironmentManager.CurrentNightFactor > 0.28f;
+            ApplyLightVisuals(force: false);
+        }
+
+        private void UpdateHornYield(float dt)
+        {
+            float sideSign = GameSettings.Current.rightHandTraffic ? 1f : -1f;
+            bool roadIsBroad = _currentEdge.RoadWidth >= BroadRoadWidthThreshold;
+
+            if (_busInput != null && _busInput.HornHeld && _playerBus != null && roadIsBroad)
+            {
+                Vector3 toMe = transform.position - _playerBus.position;
+                float fwdDist = Vector3.Dot(toMe, _currentEdge.Direction);
+                float alignDot = Vector3.Dot(_playerBus.forward, _currentEdge.Direction);
+                float latDist = Vector3.Cross(_currentEdge.Direction, toMe).magnitude;
+
+                if (fwdDist > 2.0f && fwdDist < HornDetectRange && alignDot > 0.65f && latDist < _currentEdge.RoadWidth * 0.75f + 2.5f)
+                {
+                    _hornYieldTimer = HornYieldHoldDuration;
+                }
+            }
+
+            if (_hornYieldTimer > 0f && roadIsBroad)
+            {
+                _hornYieldTimer -= dt;
+                float baseOffset = Mathf.Min(2.2f, _currentEdge.RoadWidth * 0.24f);
+                float outerOffset = Mathf.Clamp(_currentEdge.RoadWidth * 0.37f, baseOffset, _currentEdge.RoadWidth * 0.42f);
+                _hornYieldTargetOffset = (outerOffset - baseOffset) * sideSign;
+                _isYieldingToHorn = true;
+            }
+            else
+            {
+                _hornYieldTimer = 0f;
+                _hornYieldTargetOffset = 0f;
+                _isYieldingToHorn = false;
+            }
+
+            _hornYieldOffset = Mathf.MoveTowards(_hornYieldOffset, _hornYieldTargetOffset, dt * 1.4f);
+        }
+
+        private void ApplyLightVisuals(bool force)
+        {
+            if (_lights == null) return;
+            if (_mpb == null) _mpb = new MaterialPropertyBlock();
+
+            bool blinkOn = (Time.time % 0.72f) < 0.36f;
+            bool leftBlink = _leftIndActive && blinkOn;
+            bool rightBlink = _rightIndActive && blinkOn;
+            bool tailRun = _headlightsOn && !_braking;
+
+            if (force || _lightsDirty || _headlightsOn != _lastHeadState)
+            {
+                _lastHeadState = _headlightsOn;
+                SetRendererColor(_lights.HeadlightMeshes, _headlightsOn ? HeadOnBase : HeadOffBase, _headlightsOn ? HeadOnEmit : Color.black);
+                if (_lights.HeadlightBeams != null)
+                {
+                    for (int i = 0; i < _lights.HeadlightBeams.Length; i++)
+                    {
+                        if (_lights.HeadlightBeams[i] != null)
+                            _lights.HeadlightBeams[i].SetActive(_headlightsOn);
+                    }
+                }
+            }
+
+            if (force || _lightsDirty || _braking != _lastBrakeState || tailRun != _lastRunState)
+            {
+                _lastBrakeState = _braking;
+                _lastRunState = tailRun;
+                if (_braking)
+                    SetRendererColor(_lights.BrakeLightMeshes, BrakeOnBase, BrakeOnEmit);
+                else if (tailRun)
+                    SetRendererColor(_lights.BrakeLightMeshes, TailRunBase, TailRunEmit);
+                else
+                    SetRendererColor(_lights.BrakeLightMeshes, TailOffBase, Color.black);
+            }
+
+            if (force || _lightsDirty || leftBlink != _lastLeftIndState)
+            {
+                _lastLeftIndState = leftBlink;
+                SetRendererColor(_lights.LeftIndMeshes, leftBlink ? IndOnBase : IndOffBase, leftBlink ? IndOnEmit : Color.black);
+            }
+
+            if (force || _lightsDirty || rightBlink != _lastRightIndState)
+            {
+                _lastRightIndState = rightBlink;
+                SetRendererColor(_lights.RightIndMeshes, rightBlink ? IndOnBase : IndOffBase, rightBlink ? IndOnEmit : Color.black);
+            }
+
+            _lightsDirty = false;
+        }
+
+        private void SetRendererColor(Renderer[] renderers, Color baseCol, Color emitCol)
+        {
+            if (renderers == null || renderers.Length == 0) return;
+            _mpb.Clear();
+            _mpb.SetColor(BaseColorId, baseCol);
+            _mpb.SetColor(ColorId, baseCol);
+            _mpb.SetColor(EmissionColorId, emitCol);
+            for (int i = 0; i < renderers.Length; i++)
+            {
+                if (renderers[i] != null)
+                    renderers[i].SetPropertyBlock(_mpb);
             }
         }
 
@@ -199,12 +392,12 @@ namespace BusGame.Traffic
             return bestGap;
         }
 
-        private static Vector3 GetLanePosition(RoadGraphEdge edge, float distAlong)
+        private static Vector3 GetLanePosition(RoadGraphEdge edge, float distAlong, float extraLateralOffset)
         {
             Vector3 center = Vector3.Lerp(edge.From.Position, edge.To.Position, Mathf.Clamp01(distAlong / Mathf.Max(0.1f, edge.Length)));
             Vector3 right = Vector3.Cross(Vector3.up, edge.Direction).normalized;
             float sideSign = GameSettings.Current.rightHandTraffic ? 1f : -1f;
-            float laneOffset = Mathf.Min(2.2f, edge.RoadWidth * 0.24f) * sideSign;
+            float laneOffset = Mathf.Min(2.2f, edge.RoadWidth * 0.24f) * sideSign + extraLateralOffset;
             return center + right * laneOffset + Vector3.up * 0.05f;
         }
 

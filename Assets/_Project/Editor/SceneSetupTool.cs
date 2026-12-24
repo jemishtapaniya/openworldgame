@@ -99,6 +99,17 @@ namespace BusGame.Editor
                 AssetDatabase.CreateAsset(urp, UrpAssetPath);
             }
 
+            // Enable per-pixel additional lights (up to 8) so headlights, brake lights,
+            // indicators, and night streetlights actually illuminate the asphalt road on Android.
+            SerializedObject urpSo = new SerializedObject(urp);
+            var addMode = urpSo.FindProperty("m_AdditionalLightsRenderingMode");
+            if (addMode != null) addMode.intValue = 1; // PerPixel
+            var addLimit = urpSo.FindProperty("m_AdditionalLightsPerObjectLimit");
+            if (addLimit != null) addLimit.intValue = 8;
+            var mainShadows = urpSo.FindProperty("m_MainLightShadowsSupported");
+            if (mainShadows != null) mainShadows.boolValue = true;
+            urpSo.ApplyModifiedPropertiesWithoutUndo();
+
             GraphicsSettings.defaultRenderPipeline = urp;
             QualitySettings.renderPipeline = urp;
         }

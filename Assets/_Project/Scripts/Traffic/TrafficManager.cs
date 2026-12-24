@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using BusGame.Core;
 using BusGame.Map;
 using BusGame.Utils;
+using BusGame.Vehicle;
 using UnityEngine;
 
 namespace BusGame.Traffic
@@ -21,6 +22,7 @@ namespace BusGame.Traffic
         private MapChunkManager _mapManager;
         private WorldOriginShifter _originShifter;
         private Transform _playerBus;
+        private BusInputProvider _busInput;
         private RoadGraph _roadGraph;
 
         private readonly List<TrafficVehicleAI> _activeVehicles = new List<TrafficVehicleAI>();
@@ -28,7 +30,17 @@ namespace BusGame.Traffic
         private readonly Dictionary<TileCoord, List<TrafficSignalController>> _tileSignals = new Dictionary<TileCoord, List<TrafficSignalController>>();
 
         private float _spawnCheckTimer;
-        private Shader _litShader;
+
+        // Shared materials to avoid GPU material bloat / leaks across vehicle pool cycles
+        private Material[] _carBodyMats;
+        private Material _truckBodyMat;
+        private Material _darkMat;
+        private Material _glassMat;
+        private Material _rimMat;
+        private Material _plateMat;
+        private Material _headMat;
+        private Material _tailMat;
+        private Material _indMat;
 
         public RoadGraph Graph => _roadGraph;
 
@@ -46,15 +58,55 @@ namespace BusGame.Traffic
 
             _mapManager = mapManager;
             _playerBus = playerBus;
+            _busInput = playerBus != null ? playerBus.GetComponent<BusInputProvider>() : null;
             _originShifter = shifter;
             _roadGraph = new RoadGraph(_mapManager.Elevation, _mapManager.TileSizeMeters);
-            _litShader = UnityCompat.FindLitShader();
+
+            EnsureSharedMaterials();
 
             _mapManager.OnTileLoaded += HandleTileLoaded;
             _mapManager.OnTileUnloaded += HandleTileUnloaded;
             if (_originShifter != null) _originShifter.OnOriginShifted += HandleOriginShifted;
 
             ApplyQualityPreset(GameSettings.Current.qualityPreset);
+        }
+
+        private void EnsureSharedMaterials()
+        {
+            if (_carBodyMats != null) return;
+
+            Color[] carPalette =
+            {
+                new Color(0.70f, 0.14f, 0.14f), // Crimson metallic
+                new Color(0.86f, 0.87f, 0.89f), // Pearl white
+                new Color(0.14f, 0.24f, 0.42f), // Deep navy
+                new Color(0.20f, 0.21f, 0.24f), // Graphite grey
+                new Color(0.14f, 0.40f, 0.30f), // Emerald green
+                new Color(0.56f, 0.58f, 0.62f)  // Metallic silver
+            };
+
+            _carBodyMats = new Material[carPalette.Length];
+            for (int i = 0; i < carPalette.Length; i++)
+                _carBodyMats[i] = UnityCompat.CreateSafeLitMaterial(carPalette[i], 0.84f, 0.32f, instancing: true);
+
+            _truckBodyMat = UnityCompat.CreateSafeLitMaterial(new Color(0.84f, 0.82f, 0.76f), 0.52f, 0.16f, instancing: true);
+            _darkMat = UnityCompat.CreateSafeLitMaterial(new Color(0.09f, 0.10f, 0.11f), 0.26f, 0.05f, instancing: true);
+            _glassMat = UnityCompat.CreateSafeLitMaterial(new Color(0.07f, 0.13f, 0.19f), 0.95f, 0.22f, instancing: true);
+            _rimMat = UnityCompat.CreateSafeLitMaterial(new Color(0.78f, 0.80f, 0.84f), 0.88f, 0.92f, instancing: true);
+            _plateMat = UnityCompat.CreateSafeLitMaterial(new Color(0.92f, 0.90f, 0.82f), 0.45f, 0.05f, instancing: true);
+
+            // Light materials have _EMISSION enabled so per-vehicle MaterialPropertyBlock drives on/off cleanly
+            _headMat = UnityCompat.CreateSafeLitMaterial(new Color(0.76f, 0.78f, 0.80f), 0.9f, 0f, instancing: false);
+            _headMat.EnableKeyword("_EMISSION");
+            if (_headMat.HasProperty("_EmissionColor")) _headMat.SetColor("_EmissionColor", Color.black);
+
+            _tailMat = UnityCompat.CreateSafeLitMaterial(new Color(0.42f, 0.05f, 0.05f), 0.85f, 0f, instancing: false);
+            _tailMat.EnableKeyword("_EMISSION");
+            if (_tailMat.HasProperty("_EmissionColor")) _tailMat.SetColor("_EmissionColor", Color.black);
+
+            _indMat = UnityCompat.CreateSafeLitMaterial(new Color(0.46f, 0.25f, 0.04f), 0.85f, 0f, instancing: false);
+            _indMat.EnableKeyword("_EMISSION");
+            if (_indMat.HasProperty("_EmissionColor")) _indMat.SetColor("_EmissionColor", Color.black);
         }
 
         public void ApplyQualityPreset(QualityPreset preset)
@@ -256,7 +308,7 @@ namespace BusGame.Traffic
 
                 TrafficVehicleType type = RollVehicleType();
                 TrafficVehicleAI ai = RentOrCreateVehicle(type);
-                ai.SpawnOnEdge(edge, Random.Range(1f, edge.Length * 0.6f), _playerBus, _activeVehicles);
+                ai.SpawnOnEdge(edge, Random.Range(1f, edge.Length * 0.6f), _playerBus, _activeVehicles, _busInput);
                 _activeVehicles.Add(ai);
             }
         }
@@ -315,61 +367,35 @@ namespace BusGame.Traffic
 
         private void RebuildVehicleSilhouette(TrafficVehicleAI ai, TrafficVehicleType type)
         {
+            EnsureSharedMaterials();
+
             for (int i = ai.transform.childCount - 1; i >= 0; i--)
                 Destroy(ai.transform.GetChild(i).gameObject);
 
-            Color[] carPalette =
-            {
-                new Color(0.75f, 0.18f, 0.18f),
-                new Color(0.84f, 0.85f, 0.87f),
-                new Color(0.18f, 0.25f, 0.38f),
-                new Color(0.22f, 0.23f, 0.25f),
-                new Color(0.16f, 0.45f, 0.34f)
-            };
-
-            Color bodyColor = type == TrafficVehicleType.Truck
-                ? new Color(0.86f, 0.84f, 0.78f)
-                : carPalette[Random.Range(0, carPalette.Length)];
-
-            Material bodyMat = UnityCompat.CreateSafeLitMaterial(bodyColor, 0.72f, 0.18f, instancing: true);
-            Material darkMat = UnityCompat.CreateSafeLitMaterial(new Color(0.09f, 0.10f, 0.11f), 0.25f, 0f, instancing: true);
-            Material glassMat = UnityCompat.CreateSafeLitMaterial(new Color(0.10f, 0.18f, 0.24f), 0.92f, 0.2f, instancing: true);
-            Material rimMat = UnityCompat.CreateSafeLitMaterial(new Color(0.76f, 0.78f, 0.82f), 0.85f, 0.88f, instancing: true);
-            Material headMat = UnityCompat.CreateSafeLitMaterial(new Color(1f, 0.98f, 0.88f), 0.9f, 0f, instancing: true);
-            headMat.EnableKeyword("_EMISSION");
-            if (headMat.HasProperty("_EmissionColor")) headMat.SetColor("_EmissionColor", new Color(1f, 0.96f, 0.82f) * 1.6f);
-            Material tailMat = UnityCompat.CreateSafeLitMaterial(new Color(0.85f, 0.08f, 0.06f), 0.8f, 0f, instancing: true);
-            tailMat.EnableKeyword("_EMISSION");
-            if (tailMat.HasProperty("_EmissionColor")) tailMat.SetColor("_EmissionColor", new Color(0.95f, 0.08f, 0.05f) * 1.4f);
+            Material bodyMat = type == TrafficVehicleType.Truck
+                ? _truckBodyMat
+                : _carBodyMats[Random.Range(0, _carBodyMats.Length)];
 
             BoxCollider col = ai.GetComponent<BoxCollider>();
+            TrafficVehicleLightsRef lightsRef;
 
             if (type == TrafficVehicleType.Bike)
             {
-                TrafficMeshBuilder.BuildBike(ai.transform, bodyMat, darkMat, rimMat, headMat, tailMat);
+                lightsRef = TrafficMeshBuilder.BuildBike(ai.transform, bodyMat, _darkMat, _rimMat, _headMat, _tailMat, _indMat);
                 if (col != null) { col.center = new Vector3(0f, 0.7f, 0f); col.size = new Vector3(0.6f, 1.3f, 2.0f); }
             }
             else if (type == TrafficVehicleType.Truck)
             {
-                TrafficMeshBuilder.BuildTruck(ai.transform, bodyMat, glassMat, darkMat, rimMat, headMat, tailMat);
+                lightsRef = TrafficMeshBuilder.BuildTruck(ai.transform, bodyMat, _glassMat, _darkMat, _rimMat, _plateMat, _headMat, _tailMat, _indMat);
                 if (col != null) { col.center = new Vector3(0f, 1.5f, 0f); col.size = new Vector3(2.35f, 2.6f, 7.0f); }
             }
             else
             {
-                TrafficMeshBuilder.BuildCar(ai.transform, bodyMat, glassMat, darkMat, rimMat, headMat, tailMat);
+                lightsRef = TrafficMeshBuilder.BuildCar(ai.transform, bodyMat, _glassMat, _darkMat, _rimMat, _plateMat, _headMat, _tailMat, _indMat);
                 if (col != null) { col.center = new Vector3(0f, 0.75f, 0f); col.size = new Vector3(1.82f, 1.4f, 4.2f); }
             }
-        }
 
-        private static void AddChildBox(Transform parent, string name, Vector3 pos, Vector3 scale, Material mat)
-        {
-            GameObject go = GameObject.CreatePrimitive(PrimitiveType.Cube);
-            go.name = name;
-            go.transform.SetParent(parent, false);
-            go.transform.localPosition = pos;
-            go.transform.localScale = scale;
-            Destroy(go.GetComponent<Collider>());
-            go.GetComponent<Renderer>().sharedMaterial = mat;
+            ai.BindLights(lightsRef);
         }
     }
 }

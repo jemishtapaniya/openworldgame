@@ -37,6 +37,7 @@ namespace BusGame.Core
                         urp.msaaSampleCount = 1;
                         urp.shadowDistance = 35f;
                         urp.shadowCascadeCount = 1;
+                        urp.maxAdditionalLightsCount = 4;
                     }
                     mapManager?.SetLoadRadius(1);
                     break;
@@ -51,6 +52,7 @@ namespace BusGame.Core
                         urp.msaaSampleCount = 2;
                         urp.shadowDistance = 65f;
                         urp.shadowCascadeCount = 1;
+                        urp.maxAdditionalLightsCount = 8;
                     }
                     mapManager?.SetLoadRadius(1);
                     break;
@@ -65,6 +67,7 @@ namespace BusGame.Core
                         urp.msaaSampleCount = 4;
                         urp.shadowDistance = 130f;
                         urp.shadowCascadeCount = 4;
+                        urp.maxAdditionalLightsCount = 8;
                     }
                     mapManager?.SetLoadRadius(2);
                     break;
