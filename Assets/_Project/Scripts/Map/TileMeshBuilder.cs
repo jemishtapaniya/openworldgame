@@ -109,7 +109,11 @@ namespace BusGame.Map
 
             // 3. Smooth sharp interior bends on degree-2 segments without moving junction endpoints
             for (int r = 0; r < splitRoads.Count; r++)
-                SmoothRoadCurves(splitRoads[r], ref splitBridgeOffsets[r]);
+            {
+                float[] brTmp = splitBridgeOffsets[r];
+                SmoothRoadCurves(splitRoads[r], ref brTmp);
+                splitBridgeOffsets[r] = brTmp;
+            }
 
             var layerNodeDegrees = ComputeLayerNodeDegrees(splitRoads, out var layerNodePositions, out var layerNodeDirections, out var layerNodeBridgeOffset, origBridgeCounts, splitBridgeOffsets);
 
@@ -336,7 +340,7 @@ namespace BusGame.Map
                     {
                         float t = s / (float)segs;
                         newPts.Add(Vector3.Lerp(a, b, t));
-                        newIds.Add(-(Mathf.Abs(src.WayId) * 10000L + i * 100L + s));
+                        newIds.Add(-(System.Math.Abs(src.WayId) * 10000L + i * 100L + s));
                     }
                 }
             }
@@ -661,7 +665,7 @@ namespace BusGame.Map
                     arm.LeftCorner = mouthCenter - arm.RightOut * arm.HalfWidth;
                     arms[i] = arm;
 
-                    maxZoneR = Mathf.Max(maxZoneR, (arm.RightCorner - center).magnitude, (arm.LeftCorner - center).magnitude);
+                    maxZoneR = Mathf.Max(maxZoneR, Mathf.Max((arm.RightCorner - center).magnitude, (arm.LeftCorner - center).magnitude));
 
                     // Lock exact start/end corner coordinates onto the road ribbon so GAP = 0.000m!
                     if (arm.IsStart)
