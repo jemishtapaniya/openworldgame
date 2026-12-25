@@ -109,6 +109,7 @@ namespace BusGame.Core
                 _nativeHudUi = CreateChildManager<NativeHudControlsUI>("NativeHudControlsUI");
                 _nativeHudUi.Initialize(_stateManager, _busRig.Controller, _busRig.Input, _busRig.LightsAndDoors, _cameraController, _mapManager);
                 _mapManager.OnTileLoaded += HandleFirstTileLoaded;
+                _mapManager.OnTileLoadStatusChanged += HandleTileLoadStatusChanged;
                 HookUiCallbacks();
 
                 // 7. Restore saved email session (or skip straight to LocationSelect while focusing on gameplay)
@@ -219,27 +220,32 @@ namespace BusGame.Core
             if (r != null) r.enabled = false; // Collision only; streamed terrain/roads render above it
         }
 
+        private void HandleTileLoadStatusChanged(TileCoord coord, bool isRetrying, string statusMessage)
+        {
+            bool isCenterTile = coord.x == 0 && coord.z == 0;
+            if (_waitingForFirstTile && isCenterTile)
+            {
+                _loadingScreenUi?.SetProgress(isRetrying ? 0.35f : 0.45f, statusMessage);
+            }
+            if (!_waitingForFirstTile)
+            {
+                _nativeHudUi?.SetWorldLoading(true, statusMessage);
+            }
+        }
+
         private async void HandleFirstTileLoaded(LoadedMapTile tile)
         {
-            if (tile == null) return;
+            if (tile == null || tile.Data == null) return;
             bool isCenterTile = tile.Coord.x == 0 && tile.Coord.z == 0;
 
-            string status;
-            if (tile.Data != null && tile.Data.IsFallbackSynthetic)
-            {
-                string reason = _mapManager != null ? _mapManager.LastOsmError : string.Empty;
-                status = string.IsNullOrEmpty(reason) ? "Offline Grid" : $"Offline: {reason}";
-            }
-            else
-            {
-                int rCount = tile.Data != null ? tile.Data.Roads.Count : 0;
-                int bCount = tile.Data != null ? tile.Data.Buildings.Count : 0;
-                status = $"OSM Live ({rCount}R/{bCount}B)";
-            }
+            int rCount = tile.Data.Roads.Count;
+            int bCount = tile.Data.Buildings.Count;
+            string status = $"OSM Live ({rCount}R/{bCount}B)";
 
             if (!_waitingForFirstTile)
             {
-                if (isCenterTile) _nativeHudUi?.SetWorldLoading(false, status);
+                if (isCenterTile || !_mapManager.HasPendingRetries)
+                    _nativeHudUi?.SetWorldLoading(false, status);
                 return;
             }
 
@@ -317,8 +323,12 @@ namespace BusGame.Core
                         ? "Map server did not respond in time."
                         : _mapManager.LastOsmError;
                     _loadingScreenUi?.ShowError(
-                        $"Could not load map around ({lat:F4}, {lon:F4}).\n{reason}",
-                        onRetry: () => StartWorldAt(_pendingLat, _pendingLon, (float)_pendingHeadingY),
+                        $"Loading map around ({lat:F4}, {lon:F4}) failed.\n{reason}",
+                        onRetry: () =>
+                        {
+                            _mapManager.RetryFailedTiles();
+                            StartWorldAt(_pendingLat, _pendingLon, (float)_pendingHeadingY);
+                        },
                         onBackToSelect: () =>
                         {
                             _worldLoadSessionId++;

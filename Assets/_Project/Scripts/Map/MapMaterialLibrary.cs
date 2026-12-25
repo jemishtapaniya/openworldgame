@@ -21,10 +21,14 @@ namespace BusGame.Map
         public Material StreetPoleMaterial { get; private set; }
         public Material StreetLampMaterial { get; private set; }
         public Material StreetLightPoolMaterial { get; private set; }
+        public Material StreetLampHaloMaterial { get; private set; }
         public Material BarricadeMaterial { get; private set; }
         public Material BarricadeBeaconMaterial { get; private set; }
         public Material BuildingPlinthMaterial { get; private set; }
         public Material BuildingParapetMaterial { get; private set; }
+        public Material BridgeConcreteMaterial { get; private set; }
+        public Material BridgeShadowMaterial { get; private set; }
+        public Material BridgeDrainMaterial { get; private set; }
         public Material[] BuildingFacadeMaterials { get; private set; }
         public Material RoofMaterial { get; private set; }
         public Material PropMetalMaterial { get; private set; }
@@ -77,10 +81,12 @@ namespace BusGame.Map
             TreeTrunkMaterial = CreateInstancedMaterial(lit, new Color(0.29f, 0.21f, 0.14f), 0.08f, 0f);
             TreeFoliageMaterial = CreateInstancedMaterial(lit, new Color(0.16f, 0.34f, 0.15f), 0.12f, 0f);
 
-            StreetPoleMaterial = CreateInstancedMaterial(lit, new Color(0.24f, 0.26f, 0.29f), 0.6f, 0.72f);
-            StreetLampMaterial = CreateInstancedMaterial(lit, new Color(1f, 0.95f, 0.80f), 0.85f, 0f);
+            StreetPoleMaterial = CreateInstancedMaterial(lit, new Color(0.22f, 0.25f, 0.29f), 0.65f, 0.78f);
+            StreetLampMaterial = CreateInstancedMaterial(lit, new Color(0.90f, 0.91f, 0.92f), 0.92f, 0.05f);
 
-            StreetLightPoolMaterial = CreateTransparentGlowMaterial(new Color(1f, 0.86f, 0.52f, 0.45f), GenerateRadialGlowTexture());
+            Texture2D radialGlow = GenerateRadialGlowTexture();
+            StreetLightPoolMaterial = CreateTransparentGlowMaterial(new Color(1f, 0.85f, 0.50f, 0f), radialGlow);
+            StreetLampHaloMaterial = CreateTransparentGlowMaterial(new Color(1f, 0.92f, 0.68f, 0f), radialGlow);
 
             BarricadeMaterial = CreateInstancedMaterial(lit, Color.white, 0.25f, 0f);
             BarricadeMaterial.mainTexture = GenerateBarricadeStripeTexture();
@@ -93,6 +99,21 @@ namespace BusGame.Map
             BuildingPlinthMaterial = CreateInstancedMaterial(lit, new Color(0.26f, 0.27f, 0.29f), 0.20f, 0.05f);
             BuildingParapetMaterial = CreateInstancedMaterial(lit, new Color(0.56f, 0.55f, 0.52f), 0.18f, 0f);
             RoofMaterial = CreateInstancedMaterial(lit, new Color(0.32f, 0.33f, 0.35f), 0.16f, 0f);
+
+            // Weathered poured architectural concrete PBR material for bridges (decks, girders, barriers, piers, caps)
+            BridgeConcreteMaterial = CreateInstancedMaterial(lit, Color.white, 0.24f, 0.04f);
+            BridgeConcreteMaterial.mainTexture = LoadPbrOrFallback("PBR/concrete_albedo", GenerateBridgeConcreteTexture);
+            if (BridgeConcreteMaterial.HasProperty("_BumpMap"))
+            {
+                BridgeConcreteMaterial.EnableKeyword("_NORMALMAP");
+                BridgeConcreteMaterial.SetTexture("_BumpMap", LoadPbrOrFallback("PBR/concrete_normal", GenerateConcreteNormalMap));
+                if (BridgeConcreteMaterial.HasProperty("_BumpScale")) BridgeConcreteMaterial.SetFloat("_BumpScale", 0.55f);
+            }
+
+            BridgeDrainMaterial = CreateInstancedMaterial(lit, new Color(0.14f, 0.15f, 0.17f), 0.52f, 0.82f);
+
+            // Soft translucent dark contact shadow strip placed under elevated bridge decks (cheap mobile depth!)
+            BridgeShadowMaterial = CreateDarkShadowMaterial(new Color(0.02f, 0.03f, 0.05f, 0.38f));
 
             Color[] wallColors =
             {
@@ -123,12 +144,18 @@ namespace BusGame.Map
                 JunctionAsphaltMaterial.SetFloat("_Smoothness", smoothness);
         }
 
+        private static float SmoothRange(float edge0, float edge1, float x)
+        {
+            float t = Mathf.Clamp01((x - edge0) / Mathf.Max(0.0001f, edge1 - edge0));
+            return t * t * (3f - 2f * t);
+        }
+
         public void SetBuildingNightEmission(float nightFactor01)
         {
             if (BuildingFacadeMaterials != null)
             {
                 // Multiplies against _EmissionMap so ONLY lit window panes glow warmly at night!
-                float winStrength = Mathf.SmoothStep(0.18f, 0.85f, nightFactor01) * 1.95f;
+                float winStrength = SmoothRange(0.18f, 0.82f, nightFactor01) * 1.95f;
                 Color emit = Color.white * winStrength;
                 for (int i = 0; i < BuildingFacadeMaterials.Length; i++)
                 {
@@ -138,14 +165,31 @@ namespace BusGame.Map
                 }
             }
 
+            // Smooth dusk-to-sunrise ramp shared across ALL tiles & newly loaded chunks (0 in bright day -> 1 at dusk/night!)
+            float lampFade = SmoothRange(0.12f, 0.56f, nightFactor01);
+
             if (StreetLampMaterial != null)
             {
-                Color lampBase = Color.Lerp(new Color(0.86f, 0.87f, 0.88f), new Color(1f, 0.96f, 0.78f), nightFactor01);
+                Color lampBase = Color.Lerp(new Color(0.88f, 0.90f, 0.92f), new Color(1f, 0.96f, 0.82f), lampFade);
                 if (StreetLampMaterial.HasProperty("_BaseColor")) StreetLampMaterial.SetColor("_BaseColor", lampBase);
                 StreetLampMaterial.color = lampBase;
                 StreetLampMaterial.EnableKeyword("_EMISSION");
                 if (StreetLampMaterial.HasProperty("_EmissionColor"))
-                    StreetLampMaterial.SetColor("_EmissionColor", new Color(1f, 0.88f, 0.55f) * (nightFactor01 * 5.5f));
+                    StreetLampMaterial.SetColor("_EmissionColor", new Color(1f, 0.88f, 0.56f) * (lampFade * 6.5f));
+            }
+
+            if (StreetLightPoolMaterial != null)
+            {
+                Color poolCol = new Color(1f, 0.85f, 0.50f, lampFade * 0.44f);
+                if (StreetLightPoolMaterial.HasProperty("_BaseColor")) StreetLightPoolMaterial.SetColor("_BaseColor", poolCol);
+                StreetLightPoolMaterial.color = poolCol;
+            }
+
+            if (StreetLampHaloMaterial != null)
+            {
+                Color haloCol = new Color(1f, 0.92f, 0.68f, lampFade * 0.72f);
+                if (StreetLampHaloMaterial.HasProperty("_BaseColor")) StreetLampHaloMaterial.SetColor("_BaseColor", haloCol);
+                StreetLampHaloMaterial.color = haloCol;
             }
         }
 
@@ -187,12 +231,86 @@ namespace BusGame.Map
             if (mat.HasProperty("_Surface")) mat.SetFloat("_Surface", 1f);
             if (mat.HasProperty("_Blend")) mat.SetFloat("_Blend", 2f); // Additive blend
             if (mat.HasProperty("_ZWrite")) mat.SetFloat("_ZWrite", 0f);
+            if (mat.HasProperty("_Cull")) mat.SetInt("_Cull", (int)UnityEngine.Rendering.CullMode.Off);
             if (mat.HasProperty("_SrcBlend")) mat.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.SrcAlpha);
             if (mat.HasProperty("_DstBlend")) mat.SetInt("_DstBlend", (int)UnityEngine.Rendering.BlendMode.One);
             mat.SetOverrideTag("RenderType", "Transparent");
             mat.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
             mat.renderQueue = (int)UnityEngine.Rendering.RenderQueue.Transparent + 2;
             return mat;
+        }
+
+        private static Material CreateDarkShadowMaterial(Color tint)
+        {
+            Shader s = UnityCompat.FindParticleShader();
+            Material mat = UnityCompat.CreateSafeMaterial(s);
+            if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", tint);
+            mat.color = tint;
+            if (mat.HasProperty("_Surface")) mat.SetFloat("_Surface", 1f);
+            if (mat.HasProperty("_Blend")) mat.SetFloat("_Blend", 0f); // Alpha blend
+            if (mat.HasProperty("_ZWrite")) mat.SetFloat("_ZWrite", 0f);
+            if (mat.HasProperty("_Cull")) mat.SetInt("_Cull", (int)UnityEngine.Rendering.CullMode.Off);
+            if (mat.HasProperty("_SrcBlend")) mat.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.SrcAlpha);
+            if (mat.HasProperty("_DstBlend")) mat.SetInt("_DstBlend", (int)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+            mat.SetOverrideTag("RenderType", "Transparent");
+            mat.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+            mat.renderQueue = (int)UnityEngine.Rendering.RenderQueue.Transparent;
+            return mat;
+        }
+
+        private static Texture2D GenerateBridgeConcreteTexture()
+        {
+            const int s = 256;
+            var tex = new Texture2D(s, s, TextureFormat.RGBA32, true)
+            {
+                wrapMode = TextureWrapMode.Repeat,
+                filterMode = FilterMode.Bilinear
+            };
+            var px = new Color[s * s];
+            var rng = new System.Random(421);
+            for (int y = 0; y < s; y++)
+            {
+                bool horizSeam = (y % 64) == 0 || (y % 64) == 1;
+                for (int x = 0; x < s; x++)
+                {
+                    bool vertSeam = (x % 128) == 0;
+                    float noise = ((float)rng.NextDouble() - 0.5f) * 0.08f;
+                    // Subtle vertical rainwater streak weathering
+                    float streak = Mathf.Sin(x * 0.17f) * 0.015f + Mathf.Sin(x * 0.53f) * 0.01f;
+                    float baseV = 0.56f + noise + (y < 90 ? streak : 0f);
+                    if (horizSeam || vertSeam) baseV -= 0.10f;
+                    baseV = Mathf.Clamp(baseV, 0.25f, 0.80f);
+                    px[y * s + x] = new Color(baseV, baseV * 0.995f, baseV * 0.97f, 1f);
+                }
+            }
+            tex.SetPixels(px);
+            tex.Apply();
+            return tex;
+        }
+
+        private static Texture2D GenerateConcreteNormalMap()
+        {
+            const int s = 128;
+            var tex = new Texture2D(s, s, TextureFormat.RGBA32, true, true)
+            {
+                wrapMode = TextureWrapMode.Repeat,
+                filterMode = FilterMode.Bilinear
+            };
+            var px = new Color[s * s];
+            var rng = new System.Random(422);
+            for (int y = 0; y < s; y++)
+            {
+                float seamNy = (y % 32) == 0 ? 0.36f : 0.5f;
+                for (int x = 0; x < s; x++)
+                {
+                    float nx = 0.5f + ((float)rng.NextDouble() - 0.5f) * 0.16f;
+                    float ny = seamNy + ((float)rng.NextDouble() - 0.5f) * 0.16f;
+                    px[y * s + x] = new Color(nx, ny, 1f, 1f);
+                }
+            }
+            tex.SetPixels(px);
+            tex.Apply();
+            return tex;
         }
 
         private static Texture2D GenerateRadialGlowTexture()

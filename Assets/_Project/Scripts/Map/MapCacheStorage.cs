@@ -7,8 +7,9 @@ using UnityEngine;
 namespace BusGame.Map
 {
     /// <summary>
-    /// Persists downloaded Overpass OSM JSON and Elevation JSON payloads to disk under
-    /// Application.persistentDataPath/MapCache so repeated drives never re-hit rate-limited APIs.
+    /// Persists downloaded OSM JSON and Elevation JSON payloads atomically to disk under
+    /// Application.persistentDataPath/MapCache. Uses bbox-snapped keys for OSM so nearby
+    /// GPS starts reuse cached tiles without re-downloading from rate-limited servers.
     /// </summary>
     public class MapCacheStorage
     {
@@ -20,9 +21,17 @@ namespace BusGame.Map
             Directory.CreateDirectory(_cacheDir);
         }
 
+        public string GetBboxOsmCachePath(double south, double west, double north, double east)
+        {
+            string key = string.Format(
+                CultureInfo.InvariantCulture,
+                "osmb_{0:F4}_{1:F4}_{2:F4}_{3:F4}.json",
+                south, west, north, east);
+            return Path.Combine(_cacheDir, key);
+        }
+
         public string GetOsmCachePath(double centerLat, double centerLon, TileCoord coord)
         {
-            // Quantize origin bucket to 4 decimals (~11m) + tile index
             string key = string.Format(
                 CultureInfo.InvariantCulture,
                 "osm_{0:F4}_{1:F4}_{2}_{3}.json",
@@ -37,6 +46,32 @@ namespace BusGame.Map
                 "elev_{0:F4}_{1:F4}_{2}_{3}.json",
                 centerLat, centerLon, coord.x, coord.z);
             return Path.Combine(_cacheDir, key);
+        }
+
+        public bool TryLoadOsmJsonByBbox(double south, double west, double north, double east, out string json, out string loadedPath)
+        {
+            string path = GetBboxOsmCachePath(south, west, north, east);
+            loadedPath = path;
+            if (File.Exists(path))
+            {
+                try
+                {
+                    json = File.ReadAllText(path, Encoding.UTF8);
+                    return !string.IsNullOrEmpty(json);
+                }
+                catch (Exception ex)
+                {
+                    Debug.LogWarning($"[MapCacheStorage] Read failed ({path}): {ex.Message}");
+                }
+            }
+            json = null;
+            return false;
+        }
+
+        public void SaveOsmJsonByBbox(double south, double west, double north, double east, string json)
+        {
+            if (string.IsNullOrEmpty(json)) return;
+            WriteAtomic(GetBboxOsmCachePath(south, west, north, east), json);
         }
 
         public bool TryLoadOsmJson(double centerLat, double centerLon, TileCoord coord, out string json)
@@ -61,14 +96,20 @@ namespace BusGame.Map
         public void SaveOsmJson(double centerLat, double centerLon, TileCoord coord, string json)
         {
             if (string.IsNullOrEmpty(json)) return;
+            WriteAtomic(GetOsmCachePath(centerLat, centerLon, coord), json);
+        }
+
+        public void DeleteFileSafe(string path)
+        {
+            if (string.IsNullOrEmpty(path) || !File.Exists(path)) return;
             try
             {
-                string path = GetOsmCachePath(centerLat, centerLon, coord);
-                File.WriteAllText(path, json, Encoding.UTF8);
+                File.Delete(path);
+                Debug.LogWarning($"[MapCacheStorage] Removed invalid cache file: {path}");
             }
             catch (Exception ex)
             {
-                Debug.LogWarning($"[MapCacheStorage] Write failed: {ex.Message}");
+                Debug.LogWarning($"[MapCacheStorage] Delete failed ({path}): {ex.Message}");
             }
         }
 
@@ -96,14 +137,22 @@ namespace BusGame.Map
         public void SaveElevation(double centerLat, double centerLon, TileCoord coord, ElevationGridData data)
         {
             if (data == null) return;
+            WriteAtomic(GetElevationCachePath(centerLat, centerLon, coord), JsonUtility.ToJson(data));
+        }
+
+        private static void WriteAtomic(string targetPath, string content)
+        {
+            string tmpPath = targetPath + ".tmp";
             try
             {
-                string path = GetElevationCachePath(centerLat, centerLon, coord);
-                File.WriteAllText(path, JsonUtility.ToJson(data), Encoding.UTF8);
+                File.WriteAllText(tmpPath, content, Encoding.UTF8);
+                if (File.Exists(targetPath)) File.Delete(targetPath);
+                File.Move(tmpPath, targetPath);
             }
             catch (Exception ex)
             {
-                Debug.LogWarning($"[MapCacheStorage] Elevation write failed: {ex.Message}");
+                Debug.LogWarning($"[MapCacheStorage] Atomic write failed ({targetPath}): {ex.Message}");
+                try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
             }
         }
     }

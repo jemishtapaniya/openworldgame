@@ -46,11 +46,18 @@ namespace BusGame.Map
             public float JunctionY;
         }
 
-        private struct JunctionZone
+        public struct JunctionZone
         {
             public Vector2 Center;
             public float Radius;
             public int Layer;
+        }
+
+        public struct PlacedRoadsideItem
+        {
+            public Vector3 Position;
+            public bool IsTree;
+            public float ClearanceMargin;
         }
 
         public struct RoadAuditReport
@@ -61,6 +68,8 @@ namespace BusGame.Map
             public int InvertedTriangleCount;
             public int ClampedTrimCount;
             public int UnmergedDeadEndCount;
+            public int PlacedPoles;
+            public int PlacedTrees;
             public int PoleViolations;
             public int TreeViolations;
             public int BuildingSkipped;
@@ -75,6 +84,18 @@ namespace BusGame.Map
             ElevationService elevationService,
             float tileSizeMeters,
             MapMaterialLibrary materials)
+        {
+            return BuildTileObject(tile, elevation, elevationService, tileSizeMeters, materials, null, null);
+        }
+
+        public static GameObject BuildTileObject(
+            MapTileData tile,
+            ElevationGridData elevation,
+            ElevationService elevationService,
+            float tileSizeMeters,
+            MapMaterialLibrary materials,
+            List<OsmRoad> externalRoads,
+            List<PlacedRoadsideItem> outPlacedItems)
         {
             GameObject root = new GameObject($"MapTile_{tile.Coord.x}_{tile.Coord.z}");
             tile.DebugIssues.Clear();
@@ -133,20 +154,33 @@ namespace BusGame.Map
                 elevationService, materials);
 
             BuildStreetFurniture(
-                root.transform, splitRoads,
+                root.transform, splitRoads, splitBridgeOffsets, externalRoads,
                 layerNodeDegrees, layerNodePositions, junctionTrimZones,
-                elevationService, tileSizeMeters, materials, isHeroTile, ref audit);
+                elevationService, tileSizeMeters, materials, isHeroTile, outPlacedItems, ref audit);
 
-            BuildAreasMesh(root.transform, tile.Areas, splitRoads, elevationService, tileSizeMeters, materials, isHeroTile);
+            BuildAreasMesh(root.transform, tile.Areas, splitRoads, splitBridgeOffsets, externalRoads, junctionTrimZones, elevationService, tileSizeMeters, materials, isHeroTile, outPlacedItems, ref audit);
             BuildBuildingsBatched(root.transform, tile.Buildings, splitRoads, elevationService, tileSizeMeters, materials, isHeroTile, ref audit);
 
             AnalyzeMultiLayerAndDeadEnds(tile, splitRoads, layerNodeDegrees, layerNodePositions, layerNodeBridgeOffset, elevationService, tileSizeMeters, ref audit);
+            // Post-placement automated clearance audit across ALL local + cross-tile roads
+            if (outPlacedItems != null)
+            {
+                for (int i = 0; i < outPlacedItems.Count; i++)
+                {
+                    var item = outPlacedItems[i];
+                    if (!IsRoadsideClearOfAllRoads(item.Position, splitRoads, splitBridgeOffsets, externalRoads, junctionTrimZones, item.ClearanceMargin, ignoreRoad: null))
+                    {
+                        if (item.IsTree) audit.TreeViolations++;
+                        else audit.PoleViolations++;
+                    }
+                }
+            }
             LastAuditReport = audit;
 
-            if (EnableJunctionDebug)
+            if (EnableJunctionDebug || audit.PoleViolations > 0 || audit.TreeViolations > 0)
             {
-                if (tile.DebugIssues.Count > 0) BuildDebugMarkers(root.transform, tile.DebugIssues);
-                Debug.Log($"[RoadAudit {tile.Coord}] Roads={audit.RoadCount}, Junctions={audit.JunctionCount}, Gaps={audit.MouthGapCount} (max={audit.MaxMouthGapMeters:F3}m), InvertedTris={audit.InvertedTriangleCount}, Clamped={audit.ClampedTrimCount}, UnmergedDeadEnds={audit.UnmergedDeadEndCount}, PoleViol={audit.PoleViolations}, TreeViol={audit.TreeViolations}, BldgSkipped={audit.BuildingSkipped}");
+                if (EnableJunctionDebug && tile.DebugIssues.Count > 0) BuildDebugMarkers(root.transform, tile.DebugIssues);
+                Debug.Log($"[RoadAudit {tile.Coord}] Roads={audit.RoadCount}, Junctions={audit.JunctionCount}, Gaps={audit.MouthGapCount} (max={audit.MaxMouthGapMeters:F3}m), InvertedTris={audit.InvertedTriangleCount}, Poles={audit.PlacedPoles} (viol={audit.PoleViolations}), Trees={audit.PlacedTrees} (viol={audit.TreeViolations}), BldgSkipped={audit.BuildingSkipped}");
             }
 
             return root;
@@ -817,6 +851,14 @@ namespace BusGame.Map
             var brJointUvs = new List<Vector2>();
             var brJointTris = new List<int>();
 
+            var brDrainVerts = new List<Vector3>();
+            var brDrainUvs = new List<Vector2>();
+            var brDrainTris = new List<int>();
+
+            var brShadowVerts = new List<Vector3>();
+            var brShadowUvs = new List<Vector2>();
+            var brShadowTris = new List<int>();
+
             var brPoleVerts = new List<Vector3>();
             var brPoleUvs = new List<Vector2>();
             var brPoleTris = new List<int>();
@@ -827,6 +869,7 @@ namespace BusGame.Map
 
             var brNightLights = new List<Vector3>();
             var brNightPools = new List<Vector3>();
+            var brNightHalos = new List<Vector3>();
 
             const float brFootpathW = 1.6f;
 
@@ -860,8 +903,10 @@ namespace BusGame.Map
 
                 float distAccum = 0f;
                 float nextPierDist = 20f;
+                float nextDiaphragmDist = 12f;
                 float nextJointDist = 24f;
-                float nextRailPostDist = 4f;
+                float nextDrainDist = 14f;
+                float nextRailPostDist = 3.5f;
                 float nextBridgeLampDist = 14f;
                 bool placedStartJoint = false;
 
@@ -1013,62 +1058,125 @@ namespace BusGame.Map
                                 d1 + segRight * footCenter + Vector3.up * 0.08f,
                                 segRight, brFootpathW * 0.5f, 0.16f);
 
-                            // 4. Lower concrete Jersey parapet (0.74m tall, solid MeshCollider) + twin steel railing bars
+                            // 4. Sloped New Jersey concrete crash barriers (solid MeshCollider) + twin steel railing bars
                             float paraOff = baseHalfW + brFootpathW + 0.18f;
                             for (int side = -1; side <= 1; side += 2)
                             {
                                 Vector3 edge0 = d0 + segRight * (paraOff * side);
                                 Vector3 edge1 = d1 + segRight * (paraOff * side);
-                                AddExtrudedBeamSegment(brParaVerts, brParaUvs, brParaTris,
-                                    edge0 + Vector3.up * 0.44f, edge1 + Vector3.up * 0.44f, segRight, 0.18f, 0.74f);
+                                AddJerseyBarrierSegment(brParaVerts, brParaUvs, brParaTris,
+                                    edge0, edge1, segRight * side, height: 0.86f);
                                 AddExtrudedBeamSegment(brRailVerts, brRailUvs, brRailTris,
-                                    edge0 + Vector3.up * 1.06f, edge1 + Vector3.up * 1.06f, segRight, 0.05f, 0.07f);
+                                    edge0 + Vector3.up * 1.12f, edge1 + Vector3.up * 1.12f, segRight, 0.045f, 0.065f);
                                 AddExtrudedBeamSegment(brRailVerts, brRailUvs, brRailTris,
-                                    edge0 + Vector3.up * 1.38f, edge1 + Vector3.up * 1.38f, segRight, 0.06f, 0.08f);
+                                    edge0 + Vector3.up * 1.44f, edge1 + Vector3.up * 1.44f, segRight, 0.055f, 0.075f);
+                            }
+
+                            // 4B. Concrete embankment ramp retaining walls on low curved approach ramps (brY 0.25..2.4m)
+                            float avgBrY = (prevBrY + brY) * 0.5f;
+                            if (avgBrY > 0.25f && avgBrY <= 2.4f)
+                            {
+                                float g0 = elev.SampleHeight(prevPt.x, prevPt.z, tileSize) - 0.35f;
+                                float g1 = elev.SampleHeight(p.x, p.z, tileSize) - 0.35f;
+                                float wallTop0 = d0.y - 1.05f;
+                                float wallTop1 = d1.y - 1.05f;
+                                if (wallTop0 > g0 || wallTop1 > g1)
+                                {
+                                    float w0 = Mathf.Max(0.4f, wallTop0 - g0);
+                                    float w1 = Mathf.Max(0.4f, wallTop1 - g1);
+                                    AddExtrudedBeamSegment(brDeckVerts, brDeckUvs, brDeckTris,
+                                        new Vector3(d0.x, g0 + w0 * 0.5f, d0.z),
+                                        new Vector3(d1.x, g1 + w1 * 0.5f, d1.z),
+                                        segRight, deckHalfW - 0.18f, (w0 + w1) * 0.5f);
+                                }
+                            }
+                            else if (avgBrY > 1.8f)
+                            {
+                                // Soft dark ambient ground shadow strip directly under elevated bridge spans
+                                float sg0 = elev.SampleHeight(prevPt.x, prevPt.z, tileSize) + RoadBaseOffset + 0.025f;
+                                float sg1 = elev.SampleHeight(p.x, p.z, tileSize) + RoadBaseOffset + 0.025f;
+                                float shHW = deckHalfW + 0.85f;
+                                AddOutwardOrientedQuad(brShadowVerts, brShadowUvs, brShadowTris,
+                                    new Vector3(prevPt.x, sg0, prevPt.z) - segRight * shHW,
+                                    new Vector3(prevPt.x, sg0, prevPt.z) + segRight * shHW,
+                                    new Vector3(p.x, sg1, p.z) + segRight * shHW,
+                                    new Vector3(p.x, sg1, p.z) - segRight * shHW,
+                                    Vector3.up);
                             }
 
                             float segStartDist = distAccum - segLen;
 
-                            // 5. Steel railing vertical posts every 4m
+                            // 4C. Underside transverse cross-diaphragm beams every 12m
+                            while (nextDiaphragmDist < distAccum)
+                            {
+                                float t = Mathf.Clamp01((nextDiaphragmDist - segStartDist) / segLen);
+                                Vector3 dp = Vector3.Lerp(d0, d1, t);
+                                AddExtrudedBeamSegment(brDeckVerts, brDeckUvs, brDeckTris,
+                                    dp - segFwd * 0.24f + Vector3.down * 1.25f,
+                                    dp + segFwd * 0.24f + Vector3.down * 1.25f,
+                                    segRight, beamOffset + 0.30f, 0.52f);
+                                nextDiaphragmDist += 12f;
+                            }
+
+                            // 5. Road-aligned steel railing vertical posts every 3.5m
                             while (nextRailPostDist < distAccum)
                             {
                                 float t = Mathf.Clamp01((nextRailPostDist - segStartDist) / segLen);
                                 Vector3 pPost = Vector3.Lerp(d0, d1, t);
                                 for (int side = -1; side <= 1; side += 2)
                                 {
-                                    AddBox(brRailVerts, brRailUvs, brRailTris,
-                                        pPost + segRight * (paraOff * side) + Vector3.up * 1.12f,
-                                        new Vector3(0.10f, 0.64f, 0.10f));
+                                    AddOrientedBox(brRailVerts, brRailUvs, brRailTris,
+                                        pPost + segRight * (paraOff * side) + Vector3.up * 1.18f,
+                                        segRight, Vector3.up, segFwd, 0.09f, 0.64f, 0.09f);
                                 }
-                                nextRailPostDist += 4f;
+                                nextRailPostDist += 3.5f;
                             }
 
-                            // 6. Steel expansion joints across the deck at start, every 24m, and end
+                            // 5B. Drainage details every 14m on BOTH sides: gutter grates + edge scupper spouts
+                            while (nextDrainDist < distAccum)
+                            {
+                                float t = Mathf.Clamp01((nextDrainDist - segStartDist) / segLen);
+                                Vector3 gp = Vector3.Lerp(d0, d1, t);
+                                for (int side = -1; side <= 1; side += 2)
+                                {
+                                    // Flush cast-iron gutter drain grate at carriageway curb edge
+                                    Vector3 gratePos = gp + segRight * ((baseHalfW - 0.24f) * side) + Vector3.up * 0.018f;
+                                    AddOrientedBox(brDrainVerts, brDrainUvs, brDrainTris,
+                                        gratePos, segRight, Vector3.up, segFwd, 0.36f, 0.03f, 0.54f);
+                                    // Side deck scupper pipe protruding outward under the concrete deck lip
+                                    Vector3 scupperPos = gp + segRight * ((deckHalfW + 0.14f) * side) + Vector3.down * 0.52f;
+                                    AddOrientedBox(brDrainVerts, brDrainUvs, brDrainTris,
+                                        scupperPos, segRight, Vector3.up, segFwd, 0.38f, 0.14f, 0.14f);
+                                }
+                                nextDrainDist += 14f;
+                            }
+
+                            // 6. Steel finger-plate expansion joints across the deck at start, every 24m, and end
                             if (!placedStartJoint)
                             {
                                 placedStartJoint = true;
                                 AddExtrudedBeamSegment(brJointVerts, brJointUvs, brJointTris,
-                                    d0 + Vector3.up * 0.015f, d0 + segFwd * 0.38f + Vector3.up * 0.015f,
-                                    segRight, baseHalfW + 0.02f, 0.025f);
+                                    d0 + Vector3.up * 0.018f, d0 + segFwd * 0.44f + Vector3.up * 0.018f,
+                                    segRight, baseHalfW + 0.12f, 0.028f);
                             }
                             while (nextJointDist < distAccum)
                             {
                                 float t = Mathf.Clamp01((nextJointDist - segStartDist) / segLen);
                                 Vector3 jp = Vector3.Lerp(d0, d1, t);
                                 AddExtrudedBeamSegment(brJointVerts, brJointUvs, brJointTris,
-                                    jp - segFwd * 0.18f + Vector3.up * 0.015f,
-                                    jp + segFwd * 0.18f + Vector3.up * 0.015f,
-                                    segRight, baseHalfW + 0.02f, 0.025f);
+                                    jp - segFwd * 0.22f + Vector3.up * 0.018f,
+                                    jp + segFwd * 0.22f + Vector3.up * 0.018f,
+                                    segRight, baseHalfW + 0.12f, 0.028f);
                                 nextJointDist += 24f;
                             }
                             if (i == pts.Count - 1)
                             {
                                 AddExtrudedBeamSegment(brJointVerts, brJointUvs, brJointTris,
-                                    d1 - segFwd * 0.38f + Vector3.up * 0.015f, d1 + Vector3.up * 0.015f,
-                                    segRight, baseHalfW + 0.02f, 0.025f);
+                                    d1 - segFwd * 0.44f + Vector3.up * 0.018f, d1 + Vector3.up * 0.018f,
+                                    segRight, baseHalfW + 0.12f, 0.028f);
                             }
 
-                            // 7. Bridge streetlights on BOTH sides (arm facing inward over bridge deck!)
+                            // 7. Bridge streetlights on BOTH sides (tapered pole, curved arm facing road, flat LED head + lens; NO side skipped & NO cap!)
                             while (nextBridgeLampDist < distAccum)
                             {
                                 float t = Mathf.Clamp01((nextBridgeLampDist - segStartDist) / segLen);
@@ -1076,21 +1184,17 @@ namespace BusGame.Map
                                 for (int side = -1; side <= 1; side += 2)
                                 {
                                     Vector3 poleBase = lpBase + segRight * (paraOff * side) + Vector3.up * 0.80f;
-                                    AddBox(brPoleVerts, brPoleUvs, brPoleTris, poleBase + Vector3.up * 2.8f, new Vector3(0.18f, 5.6f, 0.18f));
                                     Vector3 armDir = -segRight * side;
-                                    Vector3 armCenter = poleBase + Vector3.up * 5.5f + armDir * 1.1f;
-                                    AddBox(brPoleVerts, brPoleUvs, brPoleTris, armCenter, new Vector3(2.2f, 0.14f, 0.18f));
-                                    Vector3 lampHead = armCenter + armDir * 0.85f + Vector3.down * 0.12f;
-                                    AddBox(brLampVerts, brLampUvs, brLampTris, lampHead, new Vector3(0.72f, 0.16f, 0.34f));
+                                    Vector3 lensPos = AddStreetLightFixture(
+                                        brPoleVerts, brPoleUvs, brPoleTris,
+                                        brLampVerts, brLampUvs, brLampTris,
+                                        poleBase, armDir, segFwd, poleHeight: 5.3f, armReach: 2.05f);
 
-                                    if (side == 1 && brNightPools.Count < 24)
-                                    {
-                                        brNightPools.Add(new Vector3(lampHead.x, lpBase.y + 0.04f, lampHead.z));
-                                        if (brNightLights.Count < 16)
-                                            brNightLights.Add(lampHead + Vector3.down * 0.45f);
-                                    }
+                                    brNightPools.Add(new Vector3(lensPos.x, lpBase.y + 0.04f, lensPos.z));
+                                    brNightHalos.Add(lensPos + Vector3.down * 0.08f);
+                                    brNightLights.Add(lensPos + Vector3.down * 0.45f);
                                 }
-                                nextBridgeLampDist += 26f;
+                                nextBridgeLampDist += 28f;
                             }
 
                             // 8. Support piers & wide footings — NEVER stand on ANY road below!
@@ -1112,21 +1216,40 @@ namespace BusGame.Map
 
                                     if (colLFree && colRFree)
                                     {
-                                        float midY = (topY + botY) * 0.5f;
-                                        // Columns + ground pile-cap footings
-                                        AddBox(brPierVerts, brPierUvs, brPierTris, new Vector3(posL.x, midY, posL.z), new Vector3(1.15f, pierH, 1.15f));
-                                        AddBox(brPierVerts, brPierUvs, brPierTris, new Vector3(posR.x, midY, posR.z), new Vector3(1.15f, pierH, 1.15f));
-                                        AddBox(brPierVerts, brPierUvs, brPierTris, new Vector3(posL.x, groundY + 0.15f, posL.z), new Vector3(1.9f, 0.9f, 1.9f));
-                                        AddBox(brPierVerts, brPierUvs, brPierTris, new Vector3(posR.x, groundY + 0.15f, posR.z), new Vector3(1.9f, 0.9f, 1.9f));
+                                        float capBottomY = topY - 0.88f;
+                                        // Tapered octagonal concrete columns + wide square pile-cap footings
+                                        AddTaperedTubeSegment(brPierVerts, brPierUvs, brPierTris,
+                                            new Vector3(posL.x, botY, posL.z), 0.72f,
+                                            new Vector3(posL.x, capBottomY, posL.z), 0.56f, 8);
+                                        AddTaperedTubeSegment(brPierVerts, brPierUvs, brPierTris,
+                                            new Vector3(posR.x, botY, posR.z), 0.72f,
+                                            new Vector3(posR.x, capBottomY, posR.z), 0.56f, 8);
+                                        AddOrientedBox(brPierVerts, brPierUvs, brPierTris,
+                                            new Vector3(posL.x, groundY + 0.16f, posL.z), segRight, Vector3.up, segFwd, 2.0f, 0.90f, 2.0f);
+                                        AddOrientedBox(brPierVerts, brPierUvs, brPierTris,
+                                            new Vector3(posR.x, groundY + 0.16f, posR.z), segRight, Vector3.up, segFwd, 2.0f, 0.90f, 2.0f);
 
-                                        // Transverse pier cap beam spanning between both clear columns
+                                        // Transverse hammerhead pier cap beam spanning between both clear columns
                                         Vector3 capSpan = posR - posL; capSpan.y = 0f;
-                                        float capHalf = capSpan.magnitude * 0.5f + 0.75f;
+                                        float capHalf = capSpan.magnitude * 0.5f + 0.90f;
                                         Vector3 capCenter = (posL + posR) * 0.5f;
                                         AddExtrudedBeamSegment(brPierVerts, brPierUvs, brPierTris,
-                                            new Vector3(capCenter.x, topY - 0.35f, capCenter.z) - segFwd * 0.78f,
-                                            new Vector3(capCenter.x, topY - 0.35f, capCenter.z) + segFwd * 0.78f,
-                                            segRight, capHalf, 0.85f);
+                                            new Vector3(capCenter.x, topY - 0.44f, capCenter.z) - segFwd * 0.86f,
+                                            new Vector3(capCenter.x, topY - 0.44f, capCenter.z) + segFwd * 0.86f,
+                                            segRight, capHalf, 0.90f);
+
+                                        // Elastomeric rubber bearing pads under left/right girders
+                                        AddOrientedBox(brDrainVerts, brDrainUvs, brDrainTris,
+                                            new Vector3(pierXZ.x, topY + 0.04f, pierXZ.z) - segRight * beamOffset,
+                                            segRight, Vector3.up, segFwd, 0.62f, 0.16f, 0.62f);
+                                        AddOrientedBox(brDrainVerts, brDrainUvs, brDrainTris,
+                                            new Vector3(pierXZ.x, topY + 0.04f, pierXZ.z) + segRight * beamOffset,
+                                            segRight, Vector3.up, segFwd, 0.62f, 0.16f, 0.62f);
+
+                                        // Vertical rainwater downspout pipe tucked cleanly along the left column!
+                                        Vector3 pipeTop = new Vector3(posL.x, topY + 0.25f, posL.z) + segRight * 0.70f;
+                                        Vector3 pipeBot = new Vector3(posL.x, groundY + 0.10f, posL.z) + segRight * 0.70f;
+                                        AddTaperedTubeSegment(brDrainVerts, brDrainUvs, brDrainTris, pipeBot, 0.085f, pipeTop, 0.085f, 6);
                                     }
                                 }
                                 nextPierDist += 26f;
@@ -1178,61 +1301,39 @@ namespace BusGame.Map
             if (islandVerts.Count > 0)
                 CreateBatchedMeshObject(parent, "RoundaboutIslands", islandVerts, islandUvs, islandTris, mats.ParkMaterial, addCollider: true);
             if (brDeckVerts.Count > 0)
-                CreateBatchedMeshObject(parent, "BridgeDecks", brDeckVerts, brDeckUvs, brDeckTris, mats.BuildingPlinthMaterial, addCollider: true);
+                CreateBatchedMeshObject(parent, "BridgeDecks", brDeckVerts, brDeckUvs, brDeckTris, mats.BridgeConcreteMaterial, addCollider: true);
             if (brFootVerts.Count > 0)
                 CreateBatchedMeshObject(parent, "BridgeFootpaths", brFootVerts, brFootUvs, brFootTris, mats.SidewalkMaterial, addCollider: true);
             if (brParaVerts.Count > 0)
-                CreateBatchedMeshObject(parent, "BridgeParapets", brParaVerts, brParaUvs, brParaTris, mats.BuildingParapetMaterial, addCollider: true);
+                CreateBatchedMeshObject(parent, "BridgeParapets", brParaVerts, brParaUvs, brParaTris, mats.BridgeConcreteMaterial, addCollider: true);
             if (brRailVerts.Count > 0)
                 CreateBatchedMeshObject(parent, "BridgeRailings", brRailVerts, brRailUvs, brRailTris, mats.StreetPoleMaterial, addCollider: false);
             if (brJointVerts.Count > 0)
                 CreateBatchedMeshObject(parent, "BridgeExpansionJoints", brJointVerts, brJointUvs, brJointTris, mats.StreetPoleMaterial, addCollider: false);
+            if (brDrainVerts.Count > 0)
+                CreateBatchedMeshObject(parent, "BridgeDrainageAndPads", brDrainVerts, brDrainUvs, brDrainTris, mats.BridgeDrainMaterial, addCollider: false);
             if (brPierVerts.Count > 0)
-                CreateBatchedMeshObject(parent, "BridgePiers", brPierVerts, brPierUvs, brPierTris, mats.BuildingPlinthMaterial, addCollider: true);
+                CreateBatchedMeshObject(parent, "BridgePiers", brPierVerts, brPierUvs, brPierTris, mats.BridgeConcreteMaterial, addCollider: true);
+            if (brShadowVerts.Count > 0)
+            {
+                GameObject shGo = CreateBatchedMeshObject(parent, "BridgeDeckShadows", brShadowVerts, brShadowUvs, brShadowTris, mats.BridgeShadowMaterial, addCollider: false);
+                Renderer sr = shGo.GetComponent<Renderer>();
+                if (sr != null)
+                {
+                    sr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                    sr.receiveShadows = false;
+                }
+            }
             if (brPoleVerts.Count > 0)
                 CreateBatchedMeshObject(parent, "BridgeStreetLightPoles", brPoleVerts, brPoleUvs, brPoleTris, mats.StreetPoleMaterial, addCollider: false);
             if (brLampVerts.Count > 0)
                 CreateBatchedMeshObject(parent, "BridgeStreetLightLamps", brLampVerts, brLampUvs, brLampTris, mats.StreetLampMaterial, addCollider: false);
 
-            if (brNightLights.Count > 0 || brNightPools.Count > 0)
+            if (brNightLights.Count > 0 || brNightPools.Count > 0 || brNightHalos.Count > 0)
             {
-                GameObject brLightRoot = new GameObject("BridgeNightLights");
-                brLightRoot.transform.SetParent(parent, false);
-                var switcher = brLightRoot.AddComponent<NightStreetLightGroup>();
-
-                var lightList = new List<Light>(brNightLights.Count);
-                for (int i = 0; i < brNightLights.Count; i++)
-                {
-                    GameObject lg = new GameObject($"BSLight_{i}");
-                    lg.transform.SetParent(brLightRoot.transform, false);
-                    lg.transform.localPosition = brNightLights[i];
-                    Light pl = lg.AddComponent<Light>();
-                    pl.type = LightType.Point;
-                    pl.color = new Color(1f, 0.86f, 0.56f);
-                    pl.range = 28f;
-                    pl.intensity = 6.5f;
-                    pl.enabled = false;
-                    lightList.Add(pl);
-                }
-
-                var glowList = new List<GameObject>(brNightPools.Count);
-                for (int i = 0; i < brNightPools.Count; i++)
-                {
-                    GameObject pool = GameObject.CreatePrimitive(PrimitiveType.Quad);
-                    pool.name = $"BLightPool_{i}";
-                    pool.transform.SetParent(brLightRoot.transform, false);
-                    pool.transform.localPosition = brNightPools[i];
-                    pool.transform.localRotation = Quaternion.Euler(90f, 0f, 0f);
-                    pool.transform.localScale = new Vector3(13f, 13f, 1f);
-                    Object.Destroy(pool.GetComponent<Collider>());
-                    Renderer pr = pool.GetComponent<Renderer>();
-                    pr.sharedMaterial = mats.StreetLightPoolMaterial;
-                    pr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-                    pool.SetActive(false);
-                    glowList.Add(pool);
-                }
-
-                switcher.Bind(lightList.ToArray(), glowList.ToArray());
+                CreateStreetLightNightGroup(
+                    parent, "BridgeNightLights", "BSLight", "BLightPool", "BLightHalo",
+                    brNightLights, brNightPools, brNightHalos, mats, lightRange: 30f, poolSize: 13.5f);
             }
         }
 
@@ -1562,10 +1663,15 @@ namespace BusGame.Map
             Transform parent,
             List<OsmPolygonArea> areas,
             List<OsmRoad> roads,
+            List<float[]> roadBrOffsets,
+            List<OsmRoad> externalRoads,
+            List<JunctionZone> junctionTrimZones,
             ElevationService elev,
             float tileSize,
             MapMaterialLibrary mats,
-            bool isHeroTile = false)
+            bool isHeroTile,
+            List<PlacedRoadsideItem> outPlacedItems,
+            ref RoadAuditReport audit)
         {
             if (areas == null || areas.Count == 0) return;
 
@@ -1616,8 +1722,12 @@ namespace BusGame.Map
                         Vector2 pos2 = Vector2.Lerp(centroid, area.FootprintXZ[i], 0.55f);
                         float ty = elev.SampleHeight(pos2.x, pos2.y, tileSize);
                         Vector3 tp = new Vector3(pos2.x, ty, pos2.y);
-                        if (roads == null || !IsPointNearAnyGroundRoad(tp, roads, extraMargin: 3.0f))
+                        if (IsRoadsideClearOfAllRoads(tp, roads, roadBrOffsets, externalRoads, junctionTrimZones, extraMargin: 2.2f, ignoreRoad: null))
+                        {
                             treePositions.Add(tp);
+                            outPlacedItems?.Add(new PlacedRoadsideItem { Position = tp, IsTree = true, ClearanceMargin = 1.90f });
+                            audit.PlacedTrees++;
+                        }
                     }
                 }
             }
@@ -1633,6 +1743,8 @@ namespace BusGame.Map
         private static void BuildStreetFurniture(
             Transform parent,
             List<OsmRoad> roads,
+            List<float[]> roadBrOffsets,
+            List<OsmRoad> externalRoads,
             Dictionary<NodeLayerKey, int> layerNodeDegrees,
             Dictionary<NodeLayerKey, Vector3> layerNodePositions,
             List<JunctionZone> junctionTrimZones,
@@ -1640,6 +1752,7 @@ namespace BusGame.Map
             float tileSize,
             MapMaterialLibrary mats,
             bool isHeroTile,
+            List<PlacedRoadsideItem> outPlacedItems,
             ref RoadAuditReport audit)
         {
             if (roads == null || roads.Count == 0) return;
@@ -1653,21 +1766,26 @@ namespace BusGame.Map
             var lampTris = new List<int>();
 
             var roadsideTrees = new List<Vector3>();
+            var placedPoleXZ = new List<Vector2>();
             var nightLightPositions = new List<Vector3>();
             var nightGlowPositions = new List<Vector3>();
-            const int maxPointLightsPerTile = 16;
+            var nightHaloPositions = new List<Vector3>();
+
+            // Real-edge offsets: streetlights start at edge + 0.8m (move out if tight), trees start at edge + 2.0m (move out if tight)
+            float[] poleEdgeOffsets = { 0.80f, 1.45f, 2.15f };
+            float[] treeEdgeOffsets = { 2.00f, 2.75f, 3.55f };
+            const float poleSafetyMargin = 0.72f;  // base plate + bus mirror clearance
+            const float treeSafetyMargin = 1.90f;  // trunk + overhanging branch/canopy clearance
 
             for (int r = 0; r < roads.Count; r++)
             {
                 OsmRoad road = roads[r];
                 if (road.IsBridge || road.Layer != 0 || road.Points.Count < 2 || road.WidthMeters < 6.0f) continue;
 
-                // Pole sits dead-center on the footpath (halfW + 1.15m inside 2.4m footpath!)
-                float poleFootpathOffset = road.WidthMeters * 0.5f + 1.15f;
-                float treeFootpathOffset = road.WidthMeters * 0.5f + 1.75f;
+                float halfW = road.WidthMeters * 0.5f;
                 float distAccum = 0f;
-                float nextLamp = 18f;
-                float nextTree = 34f;
+                float nextLamp = 16f;
+                float nextTree = 28f;
 
                 for (int i = 0; i < road.Points.Count - 1; i++)
                 {
@@ -1681,53 +1799,63 @@ namespace BusGame.Map
                     Vector3 dir = seg / segLen;
                     Vector3 right = new Vector3(dir.z, 0f, -dir.x);
 
+                    // --- 1. STREETLIGHTS (even spacing 30m, arm facing road, outer side on dual carriageways) ---
                     while (nextLamp < distAccum + segLen)
                     {
                         float t = (nextLamp - distAccum) / segLen;
                         Vector3 p = Vector3.Lerp(a, b, t);
                         float y = elev.SampleHeight(p.x, p.z, tileSize);
-                        Vector3 poleBase = new Vector3(p.x, y + SidewalkBaseOffset, p.z) + right * poleFootpathOffset;
 
-                        // Strictly clear of every ground-layer road carriageway & junction mouth
-                        if (!IsPointNearAnyGroundRoad(poleBase, roads, extraMargin: 0.65f) &&
-                            !IsInsideAnyJunction(poleBase, junctionTrimZones, 0))
+                        if (TryFindSafeRoadsideSpot(
+                            p, y, right, dir, road, halfW, poleEdgeOffsets, poleSafetyMargin,
+                            roads, roadBrOffsets, externalRoads, junctionTrimZones, preferRightSide: true,
+                            out Vector3 poleBase, out Vector3 armDir))
                         {
-                            AddBox(poleVerts, poleUvs, poleTris, poleBase + new Vector3(0f, 3.25f, 0f), new Vector3(0.20f, 6.5f, 0.20f));
-                            Vector3 armCenter = poleBase + new Vector3(0f, 6.4f, 0f) - right * 1.15f;
-                            AddBox(poleVerts, poleUvs, poleTris, armCenter, new Vector3(2.3f, 0.16f, 0.20f));
-                            Vector3 lampPos = armCenter - right * 0.85f + new Vector3(0f, -0.14f, 0f);
-                            AddBox(lampVerts, lampUvs, lampTris, lampPos, new Vector3(0.75f, 0.18f, 0.36f));
+                            Vector2 p2 = new Vector2(poleBase.x, poleBase.z);
+                            if (!IsTooCloseToExisting(p2, placedPoleXZ, minSpacing: 12f))
+                            {
+                                // Tapered pole, base plate, curved gooseneck arm strictly facing road, flat LED head + lens
+                                Vector3 lensPos = AddStreetLightFixture(
+                                    poleVerts, poleUvs, poleTris,
+                                    lampVerts, lampUvs, lampTris,
+                                    poleBase, armDir, dir, poleHeight: 6.2f, armReach: 1.95f);
 
-                            if (nightGlowPositions.Count < 42)
-                                nightGlowPositions.Add(new Vector3(lampPos.x, y + RoadBaseOffset + 0.03f, lampPos.z));
-                            if (road.WidthMeters >= 6.5f && nightLightPositions.Count < 32)
-                                nightLightPositions.Add(lampPos + new Vector3(0f, -0.45f, 0f));
-                        }
-                        else
-                        {
-                            audit.PoleViolations++;
+                                placedPoleXZ.Add(p2);
+                                outPlacedItems?.Add(new PlacedRoadsideItem { Position = poleBase, IsTree = false, ClearanceMargin = poleSafetyMargin });
+                                audit.PlacedPoles++;
+
+                                // EVERY streetlight works from dusk to sunrise (pool + halo + real light candidate, NO cap!)
+                                nightGlowPositions.Add(new Vector3(lensPos.x, y + RoadBaseOffset + 0.03f, lensPos.z));
+                                nightHaloPositions.Add(lensPos + Vector3.down * 0.08f);
+                                nightLightPositions.Add(lensPos + Vector3.down * 0.45f);
+                            }
                         }
                         nextLamp += 30f;
                     }
 
-                    if (road.WidthMeters >= 7.5f)
+                    // --- 2. ROADSIDE TREES (even spacing 42m, edge + 2.0m, branches & trunk clear of bus!) ---
+                    if (road.WidthMeters >= 7.0f)
                     {
                         while (nextTree < distAccum + segLen)
                         {
                             float t = (nextTree - distAccum) / segLen;
                             Vector3 p = Vector3.Lerp(a, b, t);
                             float y = elev.SampleHeight(p.x, p.z, tileSize);
-                            Vector3 treePos = new Vector3(p.x, y + SidewalkBaseOffset, p.z) - right * treeFootpathOffset;
-                            if (!IsPointNearAnyGroundRoad(treePos, roads, extraMargin: 1.05f) &&
-                                !IsInsideAnyJunction(treePos, junctionTrimZones, 0))
+
+                            if (TryFindSafeRoadsideSpot(
+                                p, y, right, dir, road, halfW, treeEdgeOffsets, treeSafetyMargin,
+                                roads, roadBrOffsets, externalRoads, junctionTrimZones, preferRightSide: false,
+                                out Vector3 treePos, out _))
                             {
-                                roadsideTrees.Add(treePos);
+                                Vector2 t2 = new Vector2(treePos.x, treePos.z);
+                                if (!IsTooCloseToExisting(t2, placedPoleXZ, minSpacing: 3.5f))
+                                {
+                                    roadsideTrees.Add(treePos);
+                                    outPlacedItems?.Add(new PlacedRoadsideItem { Position = treePos, IsTree = true, ClearanceMargin = treeSafetyMargin });
+                                    audit.PlacedTrees++;
+                                }
                             }
-                            else
-                            {
-                                audit.TreeViolations++;
-                            }
-                            nextTree += 48f;
+                            nextTree += 42f;
                         }
                     }
 
@@ -1740,45 +1868,11 @@ namespace BusGame.Map
             if (lampVerts.Count > 0)
                 CreateBatchedMeshObject(parent, "StreetLightLamps", lampVerts, lampUvs, lampTris, mats.StreetLampMaterial, addCollider: false);
 
-            if (nightLightPositions.Count > 0 || nightGlowPositions.Count > 0)
+            if (nightLightPositions.Count > 0 || nightGlowPositions.Count > 0 || nightHaloPositions.Count > 0)
             {
-                GameObject lightsRoot = new GameObject("StreetNightLights");
-                lightsRoot.transform.SetParent(parent, false);
-                var switcher = lightsRoot.AddComponent<NightStreetLightGroup>();
-
-                var lightList = new List<Light>(nightLightPositions.Count);
-                for (int i = 0; i < nightLightPositions.Count; i++)
-                {
-                    GameObject lg = new GameObject($"SLight_{i}");
-                    lg.transform.SetParent(lightsRoot.transform, false);
-                    lg.transform.localPosition = nightLightPositions[i];
-                    Light pl = lg.AddComponent<Light>();
-                    pl.type = LightType.Point;
-                    pl.color = new Color(1f, 0.86f, 0.56f);
-                    pl.range = 30f;
-                    pl.intensity = 6.5f;
-                    pl.enabled = false;
-                    lightList.Add(pl);
-                }
-
-                var glowList = new List<GameObject>(nightGlowPositions.Count);
-                for (int i = 0; i < nightGlowPositions.Count; i++)
-                {
-                    GameObject pool = GameObject.CreatePrimitive(PrimitiveType.Quad);
-                    pool.name = $"LightPool_{i}";
-                    pool.transform.SetParent(lightsRoot.transform, false);
-                    pool.transform.localPosition = nightGlowPositions[i];
-                    pool.transform.localRotation = Quaternion.Euler(90f, 0f, 0f);
-                    pool.transform.localScale = new Vector3(14f, 14f, 1f);
-                    Object.Destroy(pool.GetComponent<Collider>());
-                    Renderer pr = pool.GetComponent<Renderer>();
-                    pr.sharedMaterial = mats.StreetLightPoolMaterial;
-                    pr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-                    pool.SetActive(false);
-                    glowList.Add(pool);
-                }
-
-                switcher.Bind(lightList.ToArray(), glowList.ToArray());
+                CreateStreetLightNightGroup(
+                    parent, "StreetNightLights", "SLight", "LightPool", "LightHalo",
+                    nightLightPositions, nightGlowPositions, nightHaloPositions, mats, lightRange: 32f, poolSize: 14.5f);
             }
 
             if (roadsideTrees.Count > 0)
@@ -1941,6 +2035,151 @@ namespace BusGame.Map
             return false;
         }
 
+        private static bool IsTooCloseToExisting(Vector2 pt, List<Vector2> existing, float minSpacing)
+        {
+            float sq = minSpacing * minSpacing;
+            for (int i = 0; i < existing.Count; i++)
+            {
+                if ((existing[i] - pt).sqrMagnitude < sq) return true;
+            }
+            return false;
+        }
+
+        private static bool TryFindSafeRoadsideSpot(
+            Vector3 roadCenter, float groundY, Vector3 roadRight, Vector3 roadDir,
+            OsmRoad ownRoad, float halfWidth, float[] edgeOffsets, float safetyMargin,
+            List<OsmRoad> localRoads, List<float[]> roadBrOffsets, List<OsmRoad> externalRoads,
+            List<JunctionZone> junctionZones, bool preferRightSide,
+            out Vector3 safePos, out Vector3 armFacingRoadDir)
+        {
+            int firstSign = preferRightSide ? 1 : -1;
+            int[] sideOrder = { firstSign, -firstSign };
+
+            for (int si = 0; si < 2; si++)
+            {
+                Vector3 sideDir = roadRight * sideOrder[si];
+                // Dual-carriageway rule: skip the narrow median gap between two separate one-way roads!
+                if (ownRoad.IsOneWay && IsInsideDualCarriagewayGap(roadCenter, sideDir, roadDir, ownRoad, localRoads, externalRoads))
+                    continue;
+
+                for (int oi = 0; oi < edgeOffsets.Length; oi++)
+                {
+                    Vector3 candidate = new Vector3(roadCenter.x, groundY + SidewalkBaseOffset, roadCenter.z) + sideDir * (halfWidth + edgeOffsets[oi]);
+                    if (IsRoadsideClearOfAllRoads(candidate, localRoads, roadBrOffsets, externalRoads, junctionZones, safetyMargin, ignoreRoad: null))
+                    {
+                        safePos = candidate;
+                        armFacingRoadDir = -sideDir; // Lamp arm ALWAYS faces its road
+                        return true;
+                    }
+                }
+            }
+
+            safePos = roadCenter;
+            armFacingRoadDir = -roadRight;
+            return false;
+        }
+
+        /// <summary>
+        /// Detects the empty gap between two parallel opposite-direction one-way roads (dual carriageway)
+        /// where no raised median is built, so streetlights and trees stay strictly on the OUTER edges.
+        /// </summary>
+        private static bool IsInsideDualCarriagewayGap(
+            Vector3 pt, Vector3 sideDir, Vector3 ownDir, OsmRoad ownRoad,
+            List<OsmRoad> localRoads, List<OsmRoad> externalRoads)
+        {
+            Vector2 p = new Vector2(pt.x, pt.z);
+            Vector2 sd = new Vector2(sideDir.x, sideDir.z).normalized;
+            Vector2 od = new Vector2(ownDir.x, ownDir.z).normalized;
+            if (CheckOppositeParallelRoad(p, sd, od, ownRoad, localRoads)) return true;
+            if (CheckOppositeParallelRoad(p, sd, od, ownRoad, externalRoads)) return true;
+            return false;
+        }
+
+        private static bool CheckOppositeParallelRoad(Vector2 p, Vector2 sideDir, Vector2 ownDir, OsmRoad ownRoad, List<OsmRoad> roads)
+        {
+            if (roads == null) return false;
+            const float maxDualGap = 20f;
+            for (int r = 0; r < roads.Count; r++)
+            {
+                OsmRoad rd = roads[r];
+                if (rd == ownRoad || !rd.IsOneWay || rd.Layer != 0 || rd.IsBridge) continue;
+                for (int i = 0; i < rd.Points.Count - 1; i++)
+                {
+                    Vector2 a = new Vector2(rd.Points[i].x, rd.Points[i].z);
+                    Vector2 b = new Vector2(rd.Points[i + 1].x, rd.Points[i + 1].z);
+                    Vector2 ab = b - a;
+                    float len = ab.magnitude;
+                    if (len < 1f) continue;
+                    // Roughly opposite direction parallel carriageway
+                    if (Vector2.Dot(ownDir, ab / len) > -0.55f) continue;
+
+                    float t = Mathf.Clamp01(Vector2.Dot(p - a, ab) / (len * len));
+                    Vector2 closest = a + ab * t;
+                    Vector2 toOther = closest - p;
+                    float dist = toOther.magnitude;
+                    if (dist < 1f || dist > maxDualGap) continue;
+                    if (Vector2.Dot(toOther / dist, sideDir) > 0.65f)
+                        return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Checks a candidate pole/tree position against ALL ground roads, junctions, roundabouts,
+        /// low bridge ramps (&lt; 5.5m deck clearance), and cross-tile neighboring roads!
+        /// </summary>
+        public static bool IsRoadsideClearOfAllRoads(
+            Vector3 pt,
+            List<OsmRoad> localRoads,
+            List<float[]> localBrOffsets,
+            List<OsmRoad> externalRoads,
+            List<JunctionZone> junctionZones,
+            float extraMargin,
+            OsmRoad ignoreRoad)
+        {
+            if (junctionZones != null && IsInsideAnyJunction(pt, junctionZones, 0))
+                return false;
+
+            if (localRoads != null && HitsAnyRoadList(pt, localRoads, localBrOffsets, extraMargin, ignoreRoad))
+                return false;
+
+            if (externalRoads != null && HitsAnyRoadList(pt, externalRoads, null, extraMargin, ignoreRoad))
+                return false;
+
+            return true;
+        }
+
+        private static bool HitsAnyRoadList(Vector3 pt, List<OsmRoad> roads, List<float[]> brOffsets, float extraMargin, OsmRoad ignoreRoad)
+        {
+            Vector2 p = new Vector2(pt.x, pt.z);
+            for (int r = 0; r < roads.Count; r++)
+            {
+                OsmRoad road = roads[r];
+                if (road == ignoreRoad || road.Points.Count < 2) continue;
+                float[] br = (brOffsets != null && r < brOffsets.Count) ? brOffsets[r] : null;
+                float clearDist = road.WidthMeters * 0.5f + extraMargin;
+                float clearSq = clearDist * clearDist;
+
+                for (int i = 0; i < road.Points.Count - 1; i++)
+                {
+                    // Skip ONLY high elevated bridge spans (>= 5.5m overhead); low approach ramps MUST stay clear!
+                    if (road.IsBridge || road.Layer > 0)
+                    {
+                        float h = br != null && i < br.Length && i + 1 < br.Length
+                            ? Mathf.Min(br[i], br[i + 1])
+                            : (road.Layer > 0 ? road.Layer * 6.0f : 0f);
+                        if (h >= 5.5f) continue;
+                    }
+
+                    Vector2 a = new Vector2(road.Points[i].x, road.Points[i].z);
+                    Vector2 b = new Vector2(road.Points[i + 1].x, road.Points[i + 1].z);
+                    if (DistanceSqToSegmentXZ(p, a, b) < clearSq) return true;
+                }
+            }
+            return false;
+        }
+
         private static bool IsInsideAnyJunction(Vector3 pt, List<JunctionZone> zones, int layer)
         {
             Vector2 p = new Vector2(pt.x, pt.z);
@@ -2026,21 +2265,22 @@ namespace BusGame.Map
                 Vector3 p = positions[i];
                 if (!organicHero)
                 {
-                    AddBox(trunkVerts, trunkUvs, trunkTris, p + new Vector3(0f, 1.55f, 0f), new Vector3(0.46f, 3.1f, 0.46f));
-                    AddBox(crownVerts, crownUvs, crownTris, p + new Vector3(0f, 3.85f, 0f), new Vector3(3.4f, 2.2f, 3.4f));
-                    AddBox(crownVerts, crownUvs, crownTris, p + new Vector3(0f, 5.35f, 0f), new Vector3(2.2f, 1.6f, 2.2f));
+                    // Trunk raised cleanly to 3.55m so lower canopy ALWAYS clears a 3.35m city bus roof!
+                    AddBox(trunkVerts, trunkUvs, trunkTris, p + new Vector3(0f, 1.80f, 0f), new Vector3(0.46f, 3.60f, 0.46f));
+                    AddBox(crownVerts, crownUvs, crownTris, p + new Vector3(0f, 4.75f, 0f), new Vector3(3.1f, 2.0f, 3.1f));
+                    AddBox(crownVerts, crownUvs, crownTris, p + new Vector3(0f, 6.15f, 0f), new Vector3(2.0f, 1.5f, 2.0f));
                 }
                 else
                 {
-                    // Multi-tier organic canopy clusters (tapered trunk + 5 offset sunlit/shaded clusters)
+                    // Multi-tier organic canopy clusters raised safely above bus height
                     float scale = 0.88f + ((i * 37) % 10) * 0.032f;
-                    AddBox(trunkVerts, trunkUvs, trunkTris, p + new Vector3(0f, 1.7f * scale, 0f), new Vector3(0.44f, 3.4f * scale, 0.44f));
-                    AddBox(trunkVerts, trunkUvs, trunkTris, p + new Vector3(0.28f, 2.9f * scale, 0.16f), new Vector3(0.22f, 1.2f * scale, 0.22f));
-                    AddOctaSphere(crownVerts, crownUvs, crownTris, p + new Vector3(0f, 4.1f * scale, 0f), 2.15f * scale, 1.55f * scale);
-                    AddOctaSphere(crownVerts, crownUvs, crownTris, p + new Vector3(1.1f * scale, 3.8f * scale, 0.6f * scale), 1.45f * scale, 1.20f * scale);
-                    AddOctaSphere(crownVerts, crownUvs, crownTris, p + new Vector3(-1.0f * scale, 3.9f * scale, -0.5f * scale), 1.50f * scale, 1.22f * scale);
-                    AddOctaSphere(lightVerts, lightUvs, lightTris, p + new Vector3(0.35f * scale, 5.15f * scale, 0.25f * scale), 1.65f * scale, 1.25f * scale);
-                    AddOctaSphere(lightVerts, lightUvs, lightTris, p + new Vector3(-0.6f * scale, 4.85f * scale, 0.75f * scale), 1.25f * scale, 0.95f * scale);
+                    AddBox(trunkVerts, trunkUvs, trunkTris, p + new Vector3(0f, 1.95f * scale, 0f), new Vector3(0.44f, 3.9f * scale, 0.44f));
+                    AddBox(trunkVerts, trunkUvs, trunkTris, p + new Vector3(0.24f, 3.3f * scale, 0.14f), new Vector3(0.22f, 1.1f * scale, 0.22f));
+                    AddOctaSphere(crownVerts, crownUvs, crownTris, p + new Vector3(0f, 4.9f * scale, 0f), 1.95f * scale, 1.45f * scale);
+                    AddOctaSphere(crownVerts, crownUvs, crownTris, p + new Vector3(0.95f * scale, 4.6f * scale, 0.5f * scale), 1.35f * scale, 1.15f * scale);
+                    AddOctaSphere(crownVerts, crownUvs, crownTris, p + new Vector3(-0.9f * scale, 4.7f * scale, -0.45f * scale), 1.40f * scale, 1.15f * scale);
+                    AddOctaSphere(lightVerts, lightUvs, lightTris, p + new Vector3(0.30f * scale, 5.95f * scale, 0.20f * scale), 1.55f * scale, 1.20f * scale);
+                    AddOctaSphere(lightVerts, lightUvs, lightTris, p + new Vector3(-0.55f * scale, 5.65f * scale, 0.65f * scale), 1.20f * scale, 0.90f * scale);
                 }
             }
 
@@ -2489,6 +2729,237 @@ namespace BusGame.Map
             AddQuad(verts, uvs, tris, r0b, l0b, l1b, r1b);
             AddQuad(verts, uvs, tris, l0b, l0t, l1t, l1b);
             AddQuad(verts, uvs, tris, r0t, r0b, r1b, r1t);
+        }
+
+        /// <summary>
+        /// Pure-code realistic streetlight oriented cleanly to the road direction:
+        /// bolted square base plate, flange collar, tapered octagonal metal pole,
+        /// curved gooseneck arm facing the road, flat LED lamp head housing, and downward-facing LED lens.
+        /// Returns the world/tile-local center of the glowing LED lens.
+        /// </summary>
+        private static Vector3 AddStreetLightFixture(
+            List<Vector3> poleVerts, List<Vector2> poleUvs, List<int> poleTris,
+            List<Vector3> lampVerts, List<Vector2> lampUvs, List<int> lampTris,
+            Vector3 basePos, Vector3 armDir, Vector3 roadFwd, float poleHeight, float armReach)
+        {
+            Vector3 dirXZ = new Vector3(armDir.x, 0f, armDir.z);
+            if (dirXZ.sqrMagnitude < 0.0001f) dirXZ = Vector3.right;
+            dirXZ.Normalize();
+            Vector3 fwdXZ = new Vector3(roadFwd.x, 0f, roadFwd.z);
+            if (fwdXZ.sqrMagnitude < 0.0001f) fwdXZ = Vector3.forward;
+            fwdXZ.Normalize();
+            // Ensure strictly orthonormal frame (right-handed XZ cross adjusted for Unity)
+            fwdXZ = Vector3.Cross(Vector3.up, dirXZ).normalized;
+
+            // 1. Bolted square base plate & tapered collar
+            AddOrientedBox(poleVerts, poleUvs, poleTris, basePos + Vector3.up * 0.04f, dirXZ, Vector3.up, fwdXZ, 0.42f, 0.08f, 0.42f);
+            AddTaperedTubeSegment(poleVerts, poleUvs, poleTris, basePos + Vector3.up * 0.08f, 0.16f, basePos + Vector3.up * 0.30f, 0.125f, 8);
+
+            // 2. Tapered octagonal metal shaft
+            Vector3 shaftTop = basePos + Vector3.up * poleHeight;
+            AddTaperedTubeSegment(poleVerts, poleUvs, poleTris, basePos + Vector3.up * 0.30f, 0.115f, shaftTop, 0.062f, 8);
+
+            // 3. Smooth curved gooseneck arm sweeping upward and outward toward the road
+            const int armSegs = 5;
+            Vector3 p0 = shaftTop + Vector3.down * 0.06f;
+            Vector3 pCtrl = shaftTop + Vector3.up * 0.72f + dirXZ * (armReach * 0.42f);
+            Vector3 pEnd = shaftTop + Vector3.up * 0.56f + dirXZ * armReach;
+            Vector3 prev = p0;
+            float prevR = 0.056f;
+            for (int s = 1; s <= armSegs; s++)
+            {
+                float t = s / (float)armSegs;
+                float omt = 1f - t;
+                Vector3 cur = omt * omt * p0 + 2f * omt * t * pCtrl + t * t * pEnd;
+                float curR = Mathf.Lerp(0.056f, 0.042f, t);
+                AddTaperedTubeSegment(poleVerts, poleUvs, poleTris, prev, prevR, cur, curR, 6);
+                prev = cur;
+                prevR = curR;
+            }
+
+            // 4. Flat aerodynamic LED lamp head housing (tilted slightly ~6 deg downward toward the road)
+            Vector3 headAxis = (dirXZ * 0.9945f + Vector3.down * 0.1045f).normalized;
+            Vector3 headUp = Vector3.Cross(fwdXZ, headAxis).normalized;
+            Vector3 headCenter = pEnd + headAxis * 0.34f + headUp * 0.02f;
+            AddOrientedBox(poleVerts, poleUvs, poleTris, headCenter, headAxis, headUp, fwdXZ, 0.88f, 0.11f, 0.38f);
+            // Rear mounting knuckle
+            AddOrientedBox(poleVerts, poleUvs, poleTris, pEnd - headAxis * 0.02f, headAxis, headUp, fwdXZ, 0.24f, 0.13f, 0.16f);
+
+            // 5. Recessed glowing flat LED lens plate facing DOWN onto the carriageway
+            Vector3 lensCenter = headCenter - headUp * 0.065f;
+            AddOrientedBox(lampVerts, lampUvs, lampTris, lensCenter, headAxis, headUp, fwdXZ, 0.74f, 0.03f, 0.28f);
+            return lensCenter;
+        }
+
+        private static void AddTaperedTubeSegment(
+            List<Vector3> verts, List<Vector2> uvs, List<int> tris,
+            Vector3 p0, float r0, Vector3 p1, float r1, int sides)
+        {
+            Vector3 axis = p1 - p0;
+            float len = axis.magnitude;
+            if (len < 0.001f) return;
+            axis /= len;
+
+            Vector3 refUp = Mathf.Abs(Vector3.Dot(axis, Vector3.up)) > 0.92f ? Vector3.right : Vector3.up;
+            Vector3 u = Vector3.Cross(refUp, axis).normalized;
+            Vector3 v = Vector3.Cross(axis, u).normalized;
+
+            for (int i = 0; i < sides; i++)
+            {
+                float a0 = (i / (float)sides) * Mathf.PI * 2f;
+                float a1 = ((i + 1) / (float)sides) * Mathf.PI * 2f;
+                Vector3 d0 = u * Mathf.Cos(a0) + v * Mathf.Sin(a0);
+                Vector3 d1 = u * Mathf.Cos(a1) + v * Mathf.Sin(a1);
+
+                Vector3 q0 = p0 + d0 * r0;
+                Vector3 q1 = p0 + d1 * r0;
+                Vector3 q2 = p1 + d1 * r1;
+                Vector3 q3 = p1 + d0 * r1;
+                Vector3 outDir = (d0 + d1) * 0.5f;
+                AddOutwardOrientedQuad(verts, uvs, tris, q0, q1, q2, q3, outDir);
+            }
+        }
+
+        private static void AddOrientedBox(
+            List<Vector3> verts, List<Vector2> uvs, List<int> tris,
+            Vector3 center, Vector3 axX, Vector3 axY, Vector3 axZ,
+            float sizeX, float sizeY, float sizeZ)
+        {
+            Vector3 hx = axX * (sizeX * 0.5f);
+            Vector3 hy = axY * (sizeY * 0.5f);
+            Vector3 hz = axZ * (sizeZ * 0.5f);
+
+            Vector3 c000 = center - hx - hy - hz;
+            Vector3 c100 = center + hx - hy - hz;
+            Vector3 c110 = center + hx + hy - hz;
+            Vector3 c010 = center - hx + hy - hz;
+            Vector3 c001 = center - hx - hy + hz;
+            Vector3 c101 = center + hx - hy + hz;
+            Vector3 c111 = center + hx + hy + hz;
+            Vector3 c011 = center - hx + hy + hz;
+
+            AddOutwardOrientedQuad(verts, uvs, tris, c001, c101, c111, c011,  axZ); // +Z
+            AddOutwardOrientedQuad(verts, uvs, tris, c100, c000, c010, c110, -axZ); // -Z
+            AddOutwardOrientedQuad(verts, uvs, tris, c101, c100, c110, c111,  axX); // +X
+            AddOutwardOrientedQuad(verts, uvs, tris, c000, c001, c011, c010, -axX); // -X
+            AddOutwardOrientedQuad(verts, uvs, tris, c011, c111, c110, c010,  axY); // +Y
+            AddOutwardOrientedQuad(verts, uvs, tris, c000, c100, c101, c001, -axY); // -Y
+        }
+
+        private static void AddOutwardOrientedQuad(
+            List<Vector3> verts, List<Vector2> uvs, List<int> tris,
+            Vector3 a, Vector3 b, Vector3 c, Vector3 d, Vector3 desiredNormal)
+        {
+            // AddQuad uses (0,2,1) so its geometric normal is Cross(c - a, b - a)
+            Vector3 n = Vector3.Cross(c - a, b - a);
+            if (Vector3.Dot(n, desiredNormal) < 0f)
+                AddQuad(verts, uvs, tris, a, d, c, b);
+            else
+                AddQuad(verts, uvs, tris, a, b, c, d);
+        }
+
+        private static void CreateStreetLightNightGroup(
+            Transform parent, string rootName, string lightPrefix, string poolPrefix, string haloPrefix,
+            List<Vector3> lightPositions, List<Vector3> poolPositions, List<Vector3> haloPositions,
+            MapMaterialLibrary mats, float lightRange, float poolSize)
+        {
+            GameObject lightsRoot = new GameObject(rootName);
+            lightsRoot.transform.SetParent(parent, false);
+            var switcher = lightsRoot.AddComponent<NightStreetLightGroup>();
+
+            var lightList = new List<Light>(lightPositions.Count);
+            for (int i = 0; i < lightPositions.Count; i++)
+            {
+                GameObject lg = new GameObject($"{lightPrefix}_{i}");
+                lg.transform.SetParent(lightsRoot.transform, false);
+                lg.transform.localPosition = lightPositions[i];
+                Light pl = lg.AddComponent<Light>();
+                pl.type = LightType.Point;
+                pl.color = new Color(1f, 0.86f, 0.56f);
+                pl.range = lightRange;
+                pl.intensity = 0f;
+                pl.enabled = false;
+                lightList.Add(pl);
+            }
+
+            var glowList = new List<GameObject>(poolPositions.Count);
+            for (int i = 0; i < poolPositions.Count; i++)
+            {
+                GameObject pool = GameObject.CreatePrimitive(PrimitiveType.Quad);
+                pool.name = $"{poolPrefix}_{i}";
+                pool.transform.SetParent(lightsRoot.transform, false);
+                pool.transform.localPosition = poolPositions[i];
+                pool.transform.localRotation = Quaternion.Euler(90f, 0f, 0f);
+                pool.transform.localScale = new Vector3(poolSize, poolSize, 1f);
+                Object.Destroy(pool.GetComponent<Collider>());
+                Renderer pr = pool.GetComponent<Renderer>();
+                pr.sharedMaterial = mats.StreetLightPoolMaterial;
+                pr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                pool.SetActive(false);
+                glowList.Add(pool);
+            }
+
+            // Crossed soft additive halos right beneath each LED lens so EVERY distant pole visibly glows from all angles
+            var haloList = new List<GameObject>(haloPositions.Count * 2);
+            for (int i = 0; i < haloPositions.Count; i++)
+            {
+                for (int r = 0; r < 2; r++)
+                {
+                    GameObject halo = GameObject.CreatePrimitive(PrimitiveType.Quad);
+                    halo.name = $"{haloPrefix}_{i}_{r}";
+                    halo.transform.SetParent(lightsRoot.transform, false);
+                    halo.transform.localPosition = haloPositions[i];
+                    halo.transform.localRotation = r == 0 ? Quaternion.Euler(0f, 0f, 0f) : Quaternion.Euler(0f, 90f, 0f);
+                    halo.transform.localScale = new Vector3(2.8f, 2.8f, 1f);
+                    Object.Destroy(halo.GetComponent<Collider>());
+                    Renderer hr = halo.GetComponent<Renderer>();
+                    hr.sharedMaterial = mats.StreetLampHaloMaterial;
+                    hr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                    halo.SetActive(false);
+                    haloList.Add(halo);
+                }
+            }
+
+            switcher.Bind(lightList.ToArray(), glowList.ToArray(), haloList.ToArray());
+        }
+
+        /// <summary>
+        /// Builds a sloped New Jersey concrete crash barrier profile (flared toe base -> angled lower face -> narrow top cap)
+        /// with outward-facing normals and continuous concrete UVs.
+        /// </summary>
+        private static void AddJerseyBarrierSegment(
+            List<Vector3> verts, List<Vector2> uvs, List<int> tris,
+            Vector3 p0, Vector3 p1, Vector3 outwardRight, float height)
+        {
+            Vector3 outDir = new Vector3(outwardRight.x, 0f, outwardRight.z);
+            if (outDir.sqrMagnitude < 0.0001f) return;
+            outDir.Normalize();
+            Vector3 inDir = -outDir;
+
+            // Cross-section points (offset along outDir, y above deck): wide base -> sloped inner face -> narrow top -> vertical outer face
+            Vector2[] profile =
+            {
+                new Vector2(-0.24f, 0.00f),
+                new Vector2(-0.18f, height * 0.30f),
+                new Vector2(-0.11f, height),
+                new Vector2( 0.11f, height),
+                new Vector2( 0.18f, 0.00f)
+            };
+
+            for (int i = 0; i < profile.Length; i++)
+            {
+                int inx = (i + 1) % profile.Length;
+                Vector3 a0 = p0 + outDir * profile[i].x + Vector3.up * profile[i].y;
+                Vector3 b0 = p0 + outDir * profile[inx].x + Vector3.up * profile[inx].y;
+                Vector3 b1 = p1 + outDir * profile[inx].x + Vector3.up * profile[inx].y;
+                Vector3 a1 = p1 + outDir * profile[i].x + Vector3.up * profile[i].y;
+
+                Vector3 mid = (a0 + b0 + b1 + a1) * 0.25f;
+                Vector3 center = (p0 + p1) * 0.5f + Vector3.up * (height * 0.45f);
+                Vector3 desiredOut = mid - center;
+                if (desiredOut.sqrMagnitude < 0.0001f) desiredOut = inDir;
+                AddOutwardOrientedQuad(verts, uvs, tris, a0, b0, b1, a1, desiredOut);
+            }
         }
 
         private static void AddQuad(

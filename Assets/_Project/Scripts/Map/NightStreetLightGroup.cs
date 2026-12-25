@@ -5,38 +5,48 @@ using UnityEngine;
 namespace BusGame.Map
 {
     /// <summary>
-    /// Controls roadside streetlights globally across all loaded map tiles at dusk/night:
-    /// - Keeps ONLY the closest real Point lights near the player enabled (global budget = 4)
-    ///   so URP mobile keeps 2+ slots reserved for the bus's real headlamp spotlights and stays >= 30 FPS!
-    /// - Toggles lightweight warm radial ground light pools within 190m of the camera.
+    /// Coordinates roadside &amp; bridge streetlights globally across all streamed tiles from dusk to sunrise:
+    /// - EVERY lamp keeps its emissive LED lens, soft halo, and warm ground pool visible out to 420m
+    ///   (including newly loaded roads and bridges) with smooth dusk/sunrise alpha fade.
+    /// - Real-time Point lights are reserved for the closest fixtures near the player and smoothly fade
+    ///   by distance so there is ZERO visible popping while staying within URP mobile light budgets.
     /// </summary>
     public class NightStreetLightGroup : MonoBehaviour
     {
-        private const int GlobalMaxActiveStreetLights = 4;
-        private const float RealLightRadiusSq = 85f * 85f;
-        private const float PoolVisibleRadiusSq = 190f * 190f;
+        private const float BaseLightIntensity = 6.5f;
+        private const float FullIntensityDist = 52f;
+        private const float FadeOutDist = 96f;
+        private const float FadeOutDistSq = FadeOutDist * FadeOutDist;
+        private const float PoolVisibleRadiusSq = 420f * 420f;
+        private const float RefreshInterval = 0.14f;
 
         private static readonly List<Light> AllLights = new List<Light>();
         private static readonly List<GameObject> AllPools = new List<GameObject>();
-        private static float _lastBudgetTime = -1f;
-        private static Transform _camTransform;
+        private static readonly List<GameObject> AllHalos = new List<GameObject>();
+        private static readonly Dictionary<Light, float> LightCurrentIntensity = new Dictionary<Light, float>();
+        private static float _lastBudgetTime = -10f;
+        private static float _lastRefreshTime = -10f;
+        private static NightStreetLightGroup _driver;
 
         private Light[] _lights;
         private GameObject[] _glowPools;
+        private GameObject[] _halos;
         private bool _registered;
 
-        public void Bind(Light[] lights, GameObject[] glowPools = null)
+        public void Bind(Light[] lights, GameObject[] glowPools = null, GameObject[] halos = null)
         {
             Unregister();
             _lights = lights;
             _glowPools = glowPools;
+            _halos = halos;
             Register();
-            ForceRefresh();
+            ForceRefresh(0.16f);
         }
 
         private void OnEnable()
         {
             Register();
+            ForceRefresh(0.16f);
         }
 
         private void OnDisable()
@@ -47,6 +57,7 @@ namespace BusGame.Map
         private void OnDestroy()
         {
             Unregister();
+            if (_driver == this) _driver = null;
         }
 
         private void Register()
@@ -56,13 +67,27 @@ namespace BusGame.Map
             if (_lights != null)
             {
                 for (int i = 0; i < _lights.Length; i++)
-                    if (_lights[i] != null) AllLights.Add(_lights[i]);
+                {
+                    if (_lights[i] != null)
+                    {
+                        _lights[i].enabled = false;
+                        _lights[i].intensity = 0f;
+                        AllLights.Add(_lights[i]);
+                        LightCurrentIntensity[_lights[i]] = 0f;
+                    }
+                }
             }
             if (_glowPools != null)
             {
                 for (int i = 0; i < _glowPools.Length; i++)
                     if (_glowPools[i] != null) AllPools.Add(_glowPools[i]);
             }
+            if (_halos != null)
+            {
+                for (int i = 0; i < _halos.Length; i++)
+                    if (_halos[i] != null) AllHalos.Add(_halos[i]);
+            }
+            if (_driver == null) _driver = this;
         }
 
         private void Unregister()
@@ -73,10 +98,13 @@ namespace BusGame.Map
             {
                 for (int i = 0; i < _lights.Length; i++)
                 {
-                    if (_lights[i] != null)
+                    Light l = _lights[i];
+                    if (l != null)
                     {
-                        _lights[i].enabled = false;
-                        AllLights.Remove(_lights[i]);
+                        l.enabled = false;
+                        l.intensity = 0f;
+                        AllLights.Remove(l);
+                        LightCurrentIntensity.Remove(l);
                     }
                 }
             }
@@ -91,66 +119,112 @@ namespace BusGame.Map
                     }
                 }
             }
+            if (_halos != null)
+            {
+                for (int i = 0; i < _halos.Length; i++)
+                {
+                    if (_halos[i] != null)
+                    {
+                        _halos[i].SetActive(false);
+                        AllHalos.Remove(_halos[i]);
+                    }
+                }
+            }
         }
 
         private void Update()
         {
-            // One shared global pass every 0.30s keeps all tiles coordinated within URP's light budget
-            if (Time.unscaledTime - _lastBudgetTime < 0.30f) return;
-            _lastBudgetTime = Time.unscaledTime;
-            ForceRefresh();
+            // Keep one active global driver instance so work is NEVER duplicated per tile
+            if (_driver == null) _driver = this;
+            if (_driver != this) return;
+
+            float now = Time.unscaledTime;
+            if (now - _lastBudgetTime < RefreshInterval) return;
+            float dt = _lastRefreshTime > 0f ? Mathf.Clamp(now - _lastRefreshTime, 0.02f, 0.5f) : RefreshInterval;
+            _lastBudgetTime = now;
+            _lastRefreshTime = now;
+            ForceRefresh(dt);
         }
 
-        private static void ForceRefresh()
+        private static int GetGlobalRealLightBudget()
         {
-            bool isNight = EnvironmentManager.CurrentNightFactor > 0.25f;
+            // Leave headroom inside URP's per-object additional light limit for the bus's 2 real headlamps + brake glow
+            var preset = GameSettings.Current != null ? GameSettings.Current.qualityPreset : QualityPreset.Medium;
+            return preset == QualityPreset.Low ? 2 : 5;
+        }
 
-            // Prune destroyed references
+        private static float SmoothRange(float edge0, float edge1, float x)
+        {
+            float t = Mathf.Clamp01((x - edge0) / Mathf.Max(0.0001f, edge1 - edge0));
+            return t * t * (3f - 2f * t);
+        }
+
+        public static void ForceRefresh(float dt = 0.16f)
+        {
+            float duskFade = SmoothRange(0.12f, 0.56f, EnvironmentManager.CurrentNightFactor);
+            bool lightsOn = duskFade > 0.01f;
+
+            // Prune destroyed references from unloaded chunks
             for (int i = AllLights.Count - 1; i >= 0; i--)
+            {
                 if (AllLights[i] == null) AllLights.RemoveAt(i);
+            }
             for (int i = AllPools.Count - 1; i >= 0; i--)
                 if (AllPools[i] == null) AllPools.RemoveAt(i);
+            for (int i = AllHalos.Count - 1; i >= 0; i--)
+                if (AllHalos[i] == null) AllHalos.RemoveAt(i);
 
-            if (!isNight)
+            if (!lightsOn)
             {
-                for (int i = 0; i < AllLights.Count; i++) AllLights[i].enabled = false;
-                for (int i = 0; i < AllPools.Count; i++) AllPools[i].SetActive(false);
+                for (int i = 0; i < AllLights.Count; i++)
+                {
+                    Light l = AllLights[i];
+                    l.intensity = 0f;
+                    l.enabled = false;
+                    LightCurrentIntensity[l] = 0f;
+                }
+                for (int i = 0; i < AllPools.Count; i++) if (AllPools[i].activeSelf) AllPools[i].SetActive(false);
+                for (int i = 0; i < AllHalos.Count; i++) if (AllHalos[i].activeSelf) AllHalos[i].SetActive(false);
                 return;
             }
 
-            if (_camTransform == null && Camera.main != null) _camTransform = Camera.main.transform;
-            Vector3 camPos = _camTransform != null ? _camTransform.position : Vector3.zero;
+            Camera mainCam = Camera.main;
+            Vector3 camPos = mainCam != null ? mainCam.transform.position : Vector3.zero;
 
-            // Toggle warm ground pools within 190m
+            // Keep warm ground pools & lamp-head halos visible across the full loaded road network (up to 420m)
             for (int i = 0; i < AllPools.Count; i++)
             {
                 GameObject pool = AllPools[i];
                 bool show = (pool.transform.position - camPos).sqrMagnitude <= PoolVisibleRadiusSq;
                 if (pool.activeSelf != show) pool.SetActive(show);
             }
+            for (int i = 0; i < AllHalos.Count; i++)
+            {
+                GameObject halo = AllHalos[i];
+                bool show = (halo.transform.position - camPos).sqrMagnitude <= PoolVisibleRadiusSq;
+                if (halo.activeSelf != show) halo.SetActive(show);
+            }
 
-            // Pick ONLY the closest GlobalMaxActiveStreetLights real Point lights within 85m
-            int[] bestIdx = new int[GlobalMaxActiveStreetLights];
-            float[] bestDistSq = new float[GlobalMaxActiveStreetLights];
-            for (int k = 0; k < GlobalMaxActiveStreetLights; k++)
+            // Pick closest real Point lights within FadeOutDist and smoothly ramp intensity (ZERO popping!)
+            int budget = GetGlobalRealLightBudget();
+            int[] bestIdx = new int[budget];
+            float[] bestDistSq = new float[budget];
+            for (int k = 0; k < budget; k++)
             {
                 bestIdx[k] = -1;
-                bestDistSq[k] = RealLightRadiusSq;
+                bestDistSq[k] = FadeOutDistSq;
             }
 
             for (int i = 0; i < AllLights.Count; i++)
             {
-                Light l = AllLights[i];
-                l.enabled = false;
-                float dSq = (l.transform.position - camPos).sqrMagnitude;
-                if (dSq > RealLightRadiusSq) continue;
+                float dSq = (AllLights[i].transform.position - camPos).sqrMagnitude;
+                if (dSq > FadeOutDistSq) continue;
 
-                // Insert into sorted top-K closest list
-                for (int k = 0; k < GlobalMaxActiveStreetLights; k++)
+                for (int k = 0; k < budget; k++)
                 {
                     if (dSq < bestDistSq[k])
                     {
-                        for (int m = GlobalMaxActiveStreetLights - 1; m > k; m--)
+                        for (int m = budget - 1; m > k; m--)
                         {
                             bestIdx[m] = bestIdx[m - 1];
                             bestDistSq[m] = bestDistSq[m - 1];
@@ -162,9 +236,29 @@ namespace BusGame.Map
                 }
             }
 
-            for (int k = 0; k < GlobalMaxActiveStreetLights; k++)
+            var chosen = new HashSet<int>();
+            for (int k = 0; k < budget; k++)
             {
-                if (bestIdx[k] >= 0) AllLights[bestIdx[k]].enabled = true;
+                if (bestIdx[k] >= 0) chosen.Add(bestIdx[k]);
+            }
+
+            float fadeRate = dt * 5.5f;
+            for (int i = 0; i < AllLights.Count; i++)
+            {
+                Light l = AllLights[i];
+                float target = 0f;
+                if (chosen.Contains(i))
+                {
+                    float dist = (l.transform.position - camPos).magnitude;
+                    float distFade = 1f - SmoothRange(FullIntensityDist, FadeOutDist, dist);
+                    target = BaseLightIntensity * duskFade * distFade;
+                }
+
+                float cur = LightCurrentIntensity.TryGetValue(l, out float prev) ? prev : 0f;
+                float next = Mathf.MoveTowards(cur, target, BaseLightIntensity * fadeRate);
+                LightCurrentIntensity[l] = next;
+                l.intensity = next;
+                l.enabled = next > 0.05f;
             }
         }
     }

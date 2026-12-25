@@ -11,13 +11,58 @@ using UnityEngine.Networking;
 
 namespace BusGame.Map
 {
+    public enum OsmFailureReason
+    {
+        None = 0,
+        NoInternet = 1,
+        Timeout = 2,
+        RateLimit = 3,
+        HttpError = 4,
+        EmptyData = 5,
+        ParseError = 6
+    }
+
+    public struct OsmFetchResult
+    {
+        public bool Success;
+        public MapTileData Data;
+        public bool FromCache;
+        public OsmFailureReason FailureReason;
+        public string ErrorMessage;
+        public string Endpoint;
+        public long HttpStatus;
+        public long ElapsedMs;
+        public float RetryAfterSeconds;
+        public int ByteCount;
+
+        public string ShortReasonLabel
+        {
+            get
+            {
+                switch (FailureReason)
+                {
+                    case OsmFailureReason.NoInternet: return "no internet";
+                    case OsmFailureReason.Timeout:    return "timeout";
+                    case OsmFailureReason.RateLimit:  return "rate limit";
+                    case OsmFailureReason.EmptyData:  return "empty data";
+                    case OsmFailureReason.ParseError: return "parse error";
+                    case OsmFailureReason.HttpError:  return HttpStatus > 0 ? $"HTTP {HttpStatus}" : "server error";
+                    default:                          return string.Empty;
+                }
+            }
+        }
+    }
+
     /// <summary>
-    /// Downloads and parses real-world OpenStreetMap features (roads, buildings, water, parks, traffic signals)
-    /// using the official OSM v0.6 JSON API (fast, reliable) plus 4 Overpass API mirrors with strict
-    /// 1-at-a-time request serialization, disk JSON caching, and deterministic offline fallback.
+    /// Resilient OpenStreetMap tile client using small tiles, strict rate-limiting,
+    /// per-endpoint cooldowns with Retry-After support, atomic disk caching, and exact
+    /// failure categorization. NEVER silently substitutes fake grid roads!
     /// </summary>
     public class OsmOverpassClient
     {
+        private const string UserAgent = "CityBusOpenWorld/3.2 (Unity Android free-roam; +https://github.com/jemishtapaniya/openworldgame)";
+        private const string OsmApiHost = "api.openstreetmap.org";
+
         private static readonly string[] OverpassEndpoints =
         {
             "https://overpass-api.de/api/interpreter",
@@ -29,137 +74,435 @@ namespace BusGame.Map
         private static readonly Regex DigitsRegex = new Regex(@"\d+", RegexOptions.Compiled);
         private static readonly SemaphoreSlim RequestGate = new SemaphoreSlim(1, 1);
 
+        // Polite per-host usage limits & cooldowns (avoids HTTP 429 bans!)
+        private const float MinIntervalPerHostSeconds = 1.5f;
+        private static readonly Dictionary<string, float> HostLastRequestTime = new Dictionary<string, float>();
+        private static readonly Dictionary<string, float> EndpointCooldownUntil = new Dictionary<string, float>();
+        private static readonly Dictionary<string, int> EndpointConsecutiveFailures = new Dictionary<string, int>();
+
         private readonly MapCacheStorage _cache;
-        private float _lastNetworkRequestTime = -10f;
-        private const float MinRequestIntervalSeconds = 0.75f;
 
         public string LastErrorMessage { get; private set; } = string.Empty;
+        public OsmFailureReason LastFailureReason { get; private set; } = OsmFailureReason.None;
 
         public OsmOverpassClient(MapCacheStorage cache)
         {
             _cache = cache;
         }
 
-        public async Task<MapTileData> FetchTileAsync(
+        public static void ClearCooldowns()
+        {
+            EndpointCooldownUntil.Clear();
+            EndpointConsecutiveFailures.Clear();
+        }
+
+        public async Task<OsmFetchResult> FetchTileAsync(
             TileCoord coord,
             float tileSizeMeters,
             double originLat,
             double originLon,
             bool allowNetwork = true)
         {
-            // 1. Check disk cache first
-            if (_cache.TryLoadOsmJson(originLat, originLon, coord, out string cachedJson))
+            // Small overlap ensures roads crossing tile borders connect cleanly without gaps
+            Vector3 swWorld = new Vector3((coord.x - 0.52f) * tileSizeMeters, 0f, (coord.z - 0.52f) * tileSizeMeters);
+            Vector3 neWorld = new Vector3((coord.x + 0.52f) * tileSizeMeters, 0f, (coord.z + 0.52f) * tileSizeMeters);
+            (double south, double west) = GeoUtils.WorldToLatLon(swWorld, originLat, originLon);
+            (double north, double east) = GeoUtils.WorldToLatLon(neWorld, originLat, originLon);
+
+            // 1. Check bbox-snapped disk cache first (reused even if GPS origin shifts slightly!)
+            if (TryLoadFromCache(coord, originLat, originLon, south, west, north, east, out MapTileData cachedTile))
             {
-                MapTileData parsed = ParseOverpassJson(cachedJson, coord, originLat, originLon);
-                if (parsed != null && (parsed.Roads.Count > 0 || parsed.Buildings.Count > 0))
-                    return parsed;
+                LastFailureReason = OsmFailureReason.None;
+                LastErrorMessage = string.Empty;
+                return new OsmFetchResult
+                {
+                    Success = true,
+                    Data = cachedTile,
+                    FromCache = true,
+                    FailureReason = OsmFailureReason.None
+                };
             }
 
-            // 2. Fetch live real-world OSM data (strictly 1 request at a time to prevent HTTP 429)
-            if (allowNetwork)
+            if (!allowNetwork)
             {
-                await RequestGate.WaitAsync();
-                try
-                {
-                    if (_cache.TryLoadOsmJson(originLat, originLon, coord, out string lateCached))
-                    {
-                        MapTileData lateParsed = ParseOverpassJson(lateCached, coord, originLat, originLon);
-                        if (lateParsed != null && (lateParsed.Roads.Count > 0 || lateParsed.Buildings.Count > 0))
-                            return lateParsed;
-                    }
-
-                    Vector3 swWorld = new Vector3((coord.x - 0.52f) * tileSizeMeters, 0f, (coord.z - 0.52f) * tileSizeMeters);
-                    Vector3 neWorld = new Vector3((coord.x + 0.52f) * tileSizeMeters, 0f, (coord.z + 0.52f) * tileSizeMeters);
-                    (double south, double west) = GeoUtils.WorldToLatLon(swWorld, originLat, originLon);
-                    (double north, double east) = GeoUtils.WorldToLatLon(neWorld, originLat, originLon);
-
-                    // 2A. Try official OpenStreetMap v0.6 JSON map endpoint FIRST (very fast, high uptime, same elements schema)
-                    await WaitRateLimitAsync();
-                    var (osmApiJson, osmApiErr) = await GetOfficialOsmMapJsonAsync(south, west, north, east);
-                    if (!string.IsNullOrEmpty(osmApiJson))
-                    {
-                        MapTileData parsed = ParseOverpassJson(osmApiJson, coord, originLat, originLon);
-                        if (parsed != null && (parsed.Roads.Count > 0 || parsed.Buildings.Count > 0))
-                        {
-                            _cache.SaveOsmJson(originLat, originLon, coord, osmApiJson);
-                            LastErrorMessage = string.Empty;
-                            return parsed;
-                        }
-                    }
-                    LastErrorMessage = osmApiErr;
-
-                    // 2B. Fallback across 4 Overpass API mirrors
-                    string query = BuildOverpassQuery(south, west, north, east);
-                    for (int attempt = 0; attempt < OverpassEndpoints.Length; attempt++)
-                    {
-                        await WaitRateLimitAsync();
-                        var (responseJson, err) = await PostOverpassAsync(OverpassEndpoints[attempt], query);
-                        if (!string.IsNullOrEmpty(responseJson))
-                        {
-                            MapTileData parsed = ParseOverpassJson(responseJson, coord, originLat, originLon);
-                            if (parsed != null && (parsed.Roads.Count > 0 || parsed.Buildings.Count > 0))
-                            {
-                                _cache.SaveOsmJson(originLat, originLon, coord, responseJson);
-                                LastErrorMessage = string.Empty;
-                                return parsed;
-                            }
-                            LastErrorMessage = "Empty OSM";
-                        }
-                        else
-                        {
-                            LastErrorMessage = err;
-                        }
-                    }
-                }
-                finally
-                {
-                    RequestGate.Release();
-                }
+                return RecordFailure(coord, OsmFailureReason.NoInternet, "Network downloads disabled", "offline", 0, 0, 5f, 0);
             }
 
-            Debug.LogWarning($"[OsmOverpassClient] Using procedural fallback tile for {coord} ({LastErrorMessage}).");
-            return GenerateFallbackTile(coord, tileSizeMeters);
+            // 2. Immediate offline check (avoid wasting 20s hanging on dead sockets)
+            if (Application.internetReachability == NetworkReachability.NotReachable)
+            {
+                return RecordFailure(coord, OsmFailureReason.NoInternet, "No internet connection", "device", 0, 0, 4f, 0);
+            }
+
+            // 3. Serialize network calls (strictly 1 at a time across the app to respect OSM/Overpass limits)
+            await RequestGate.WaitAsync();
+            try
+            {
+                // Re-check cache in case another queued request already wrote this tile
+                if (TryLoadFromCache(coord, originLat, originLon, south, west, north, east, out MapTileData lateCached))
+                {
+                    LastFailureReason = OsmFailureReason.None;
+                    LastErrorMessage = string.Empty;
+                    return new OsmFetchResult
+                    {
+                        Success = true,
+                        Data = lateCached,
+                        FromCache = true,
+                        FailureReason = OsmFailureReason.None
+                    };
+                }
+
+                OsmFetchResult bestFailure = default;
+                bestFailure.FailureReason = OsmFailureReason.Timeout;
+                bestFailure.RetryAfterSeconds = 5f;
+                bool triedAnyEndpoint = false;
+
+                // 3A. Prefer filtered Overpass API mirrors first (~4-5x smaller mobile payload than raw OSM v0.6!)
+                string query = BuildOverpassQuery(south, west, north, east);
+                for (int i = 0; i < OverpassEndpoints.Length; i++)
+                {
+                    string ep = OverpassEndpoints[i];
+                    if (IsOnCooldown(ep, out float remain))
+                    {
+                        bestFailure.RetryAfterSeconds = Mathf.Min(bestFailure.RetryAfterSeconds > 0f ? bestFailure.RetryAfterSeconds : remain, remain);
+                        continue;
+                    }
+
+                    triedAnyEndpoint = true;
+                    string host = GetHost(ep);
+                    await WaitHostRateLimitAsync(host);
+                    OsmFetchResult res = await PostOverpassWithSaveAsync(ep, query, coord, originLat, originLon, south, west, north, east);
+                    if (res.Success)
+                    {
+                        MarkSuccess(ep);
+                        LastFailureReason = OsmFailureReason.None;
+                        LastErrorMessage = string.Empty;
+                        return res;
+                    }
+
+                    MarkFailure(ep, res.FailureReason, res.RetryAfterSeconds);
+                    bestFailure = res;
+                }
+
+                // 3B. Fallback to official OpenStreetMap v0.6 JSON map endpoint (great for small 300m tiles!)
+                string osmEp = "https://api.openstreetmap.org/api/0.6/map.json";
+                if (!IsOnCooldown(osmEp, out float osmRemain))
+                {
+                    triedAnyEndpoint = true;
+                    await WaitHostRateLimitAsync(OsmApiHost);
+                    OsmFetchResult res = await GetOfficialOsmMapJsonAsync(south, west, north, east, coord, originLat, originLon);
+                    if (res.Success)
+                    {
+                        MarkSuccess(osmEp);
+                        LastFailureReason = OsmFailureReason.None;
+                        LastErrorMessage = string.Empty;
+                        return res;
+                    }
+                    MarkFailure(osmEp, res.FailureReason, res.RetryAfterSeconds);
+                    bestFailure = res;
+                }
+                else if (!triedAnyEndpoint)
+                {
+                    return RecordFailure(coord, OsmFailureReason.RateLimit,
+                        $"All map servers cooling down ({Mathf.CeilToInt(osmRemain)}s)", "cooldown", 429, 0,
+                        Mathf.Clamp(osmRemain, 2f, 30f), 0);
+                }
+
+                if (!triedAnyEndpoint)
+                {
+                    float wait = Mathf.Clamp(bestFailure.RetryAfterSeconds, 2f, 30f);
+                    return RecordFailure(coord, OsmFailureReason.RateLimit,
+                        $"Waiting for map server limit ({Mathf.CeilToInt(wait)}s)", "cooldown", 429, 0, wait, 0);
+                }
+
+                return RecordFailure(coord, bestFailure.FailureReason, bestFailure.ErrorMessage,
+                    bestFailure.Endpoint, bestFailure.HttpStatus, bestFailure.ElapsedMs,
+                    Mathf.Max(2.5f, bestFailure.RetryAfterSeconds), bestFailure.ByteCount);
+            }
+            finally
+            {
+                RequestGate.Release();
+            }
         }
 
-        private async Task WaitRateLimitAsync()
+        private bool TryLoadFromCache(
+            TileCoord coord, double originLat, double originLon,
+            double south, double west, double north, double east,
+            out MapTileData tile)
         {
-            float elapsed = Time.realtimeSinceStartup - _lastNetworkRequestTime;
-            if (elapsed < MinRequestIntervalSeconds)
+            tile = null;
+            if (_cache.TryLoadOsmJsonByBbox(south, west, north, east, out string json, out string path) ||
+                TryLoadLegacyCache(originLat, originLon, coord, out json, out path))
             {
-                int waitMs = Mathf.CeilToInt((MinRequestIntervalSeconds - elapsed) * 1000f);
-                await Task.Delay(waitMs);
+                var parseStatus = TryParseOverpassJson(json, coord, originLat, originLon, out MapTileData parsed, out string parseErr);
+                if (parseStatus == OsmFailureReason.None && parsed != null && (parsed.Roads.Count > 0 || parsed.Buildings.Count > 0))
+                {
+                    tile = parsed;
+                    return true;
+                }
+
+                // Evict corrupt or empty cache file so next load fetches fresh data
+                Debug.LogWarning($"[OsmOverpassClient] Invalid cached tile {coord} ({parseStatus}: {parseErr}); evicting cache.");
+                _cache.DeleteFileSafe(path);
             }
-            _lastNetworkRequestTime = Time.realtimeSinceStartup;
+            return false;
         }
 
-        private static async Task<(string json, string error)> GetOfficialOsmMapJsonAsync(double south, double west, double north, double east)
+        private bool TryLoadLegacyCache(double originLat, double originLon, TileCoord coord, out string json, out string path)
+        {
+            path = _cache.GetOsmCachePath(originLat, originLon, coord);
+            return _cache.TryLoadOsmJson(originLat, originLon, coord, out json);
+        }
+
+        private OsmFetchResult RecordFailure(
+            TileCoord coord, OsmFailureReason reason, string message,
+            string endpoint, long httpStatus, long elapsedMs, float retryAfter, int byteCount)
+        {
+            LastFailureReason = reason;
+            LastErrorMessage = $"{reason}: {message}";
+            Debug.LogWarning(
+                $"[OsmOverpassClient] TILE FAIL {coord} | reason={reason} | endpoint={endpoint} | " +
+                $"http={httpStatus} | ms={elapsedMs} | bytes={byteCount} | retryIn={retryAfter:F1}s | detail={message}");
+
+            return new OsmFetchResult
+            {
+                Success = false,
+                Data = null,
+                FromCache = false,
+                FailureReason = reason,
+                ErrorMessage = message,
+                Endpoint = endpoint,
+                HttpStatus = httpStatus,
+                ElapsedMs = elapsedMs,
+                RetryAfterSeconds = retryAfter,
+                ByteCount = byteCount
+            };
+        }
+
+        private static bool IsOnCooldown(string endpoint, out float remainingSec)
+        {
+            if (EndpointCooldownUntil.TryGetValue(endpoint, out float until))
+            {
+                remainingSec = until - Time.realtimeSinceStartup;
+                if (remainingSec > 0f) return true;
+            }
+            remainingSec = 0f;
+            return false;
+        }
+
+        private static void MarkSuccess(string endpoint)
+        {
+            EndpointConsecutiveFailures[endpoint] = 0;
+            EndpointCooldownUntil.Remove(endpoint);
+        }
+
+        private static void MarkFailure(string endpoint, OsmFailureReason reason, float retryAfterHeader)
+        {
+            int fails = EndpointConsecutiveFailures.TryGetValue(endpoint, out int prev) ? prev + 1 : 1;
+            EndpointConsecutiveFailures[endpoint] = fails;
+
+            float baseDelay;
+            if (reason == OsmFailureReason.RateLimit) baseDelay = 6f;
+            else if (reason == OsmFailureReason.Timeout) baseDelay = 5f;
+            else if (reason == OsmFailureReason.HttpError) baseDelay = 4f;
+            else baseDelay = 2f;
+
+            float expDelay = Mathf.Min(90f, baseDelay * Mathf.Pow(2f, Mathf.Clamp(fails - 1, 0, 4)));
+            float cooldown = Mathf.Max(expDelay, retryAfterHeader);
+            EndpointCooldownUntil[endpoint] = Time.realtimeSinceStartup + cooldown;
+        }
+
+        private static string GetHost(string url)
+        {
+            try { return new Uri(url).Host; }
+            catch { return url; }
+        }
+
+        private static async Task WaitHostRateLimitAsync(string host)
+        {
+            if (HostLastRequestTime.TryGetValue(host, out float last))
+            {
+                float elapsed = Time.realtimeSinceStartup - last;
+                if (elapsed < MinIntervalPerHostSeconds)
+                {
+                    int waitMs = Mathf.CeilToInt((MinIntervalPerHostSeconds - elapsed) * 1000f);
+                    await Task.Delay(waitMs);
+                }
+            }
+            HostLastRequestTime[host] = Time.realtimeSinceStartup;
+        }
+
+        private async Task<OsmFetchResult> GetOfficialOsmMapJsonAsync(
+            double south, double west, double north, double east,
+            TileCoord coord, double originLat, double originLon)
         {
             string url = string.Format(
                 CultureInfo.InvariantCulture,
                 "https://api.openstreetmap.org/api/0.6/map.json?bbox={0:F6},{1:F6},{2:F6},{3:F6}",
                 west, south, east, north);
 
+            var sw = System.Diagnostics.Stopwatch.StartNew();
             using (UnityWebRequest req = UnityWebRequest.Get(url))
             {
                 req.SetRequestHeader("Accept", "application/json");
-                req.SetRequestHeader("User-Agent", "CityBusOpenWorldUnity/1.2 (Android)");
+                req.SetRequestHeader("User-Agent", UserAgent);
                 req.timeout = 18;
 
                 var op = req.SendWebRequest();
                 while (!op.isDone) await Task.Yield();
+                sw.Stop();
 
-                if (req.result == UnityWebRequest.Result.Success)
-                {
-                    string text = req.downloadHandler.text;
-                    if (!string.IsNullOrEmpty(text) && text.Contains("\"elements\""))
-                        return (text, string.Empty);
-                    return (null, "OSM BadJSON");
-                }
-
-                string err = req.responseCode > 0 ? $"OSM {req.responseCode}" : req.error;
-                Debug.LogWarning($"[OsmOverpassClient] OSM v0.6 failed ({url}): {err}");
-                return (null, err);
+                return HandleWebResponse(req, "api.openstreetmap.org/api/0.6/map.json", sw.ElapsedMilliseconds, coord, originLat, originLon, south, west, north, east);
             }
+        }
+
+        private async Task<OsmFetchResult> PostOverpassWithSaveAsync(
+            string url, string query, TileCoord coord, double originLat, double originLon,
+            double south, double west, double north, double east)
+        {
+            byte[] bodyRaw = Encoding.UTF8.GetBytes("data=" + UnityWebRequest.EscapeURL(query));
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+
+            using (UnityWebRequest req = new UnityWebRequest(url, "POST"))
+            {
+                req.uploadHandler = new UploadHandlerRaw(bodyRaw);
+                req.downloadHandler = new DownloadHandlerBuffer();
+                req.SetRequestHeader("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8");
+                req.SetRequestHeader("Accept", "application/json");
+                req.SetRequestHeader("User-Agent", UserAgent);
+                req.timeout = 20;
+
+                var op = req.SendWebRequest();
+                while (!op.isDone) await Task.Yield();
+                sw.Stop();
+
+                return HandleWebResponse(req, url, sw.ElapsedMilliseconds, coord, originLat, originLon, south, west, north, east);
+            }
+        }
+
+        private OsmFetchResult HandleWebResponse(
+            UnityWebRequest req, string endpoint, long elapsedMs,
+            TileCoord coord, double originLat, double originLon,
+            double south, double west, double north, double east)
+        {
+            OsmFetchResult res = HandleWebResponseNoSave(req, endpoint, elapsedMs, coord, originLat, originLon, out string rawJson);
+            if (res.Success && !string.IsNullOrEmpty(rawJson))
+            {
+                _cache.SaveOsmJsonByBbox(south, west, north, east, rawJson);
+            }
+            return res;
+        }
+
+        private static OsmFetchResult HandleWebResponseNoSave(
+            UnityWebRequest req, string endpoint, long elapsedMs,
+            TileCoord coord, double originLat, double originLon, out string rawJson)
+        {
+            rawJson = null;
+            long code = req.responseCode;
+            float retryAfter = ParseRetryAfterSeconds(req.GetResponseHeader("Retry-After"));
+
+            if (req.result != UnityWebRequest.Result.Success)
+            {
+                string errText = req.error ?? "request failed";
+                OsmFailureReason reason;
+                if (code == 429)
+                    reason = OsmFailureReason.RateLimit;
+                else if (code == 504 || errText.IndexOf("timed out", StringComparison.OrdinalIgnoreCase) >= 0 || errText.IndexOf("timeout", StringComparison.OrdinalIgnoreCase) >= 0)
+                    reason = OsmFailureReason.Timeout;
+                else if (code == 0 && (errText.IndexOf("resolve", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                       errText.IndexOf("connect", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                       errText.IndexOf("network", StringComparison.OrdinalIgnoreCase) >= 0))
+                    reason = OsmFailureReason.NoInternet;
+                else
+                    reason = OsmFailureReason.HttpError;
+
+                return new OsmFetchResult
+                {
+                    Success = false,
+                    FailureReason = reason,
+                    ErrorMessage = code > 0 ? $"HTTP {code}: {errText}" : errText,
+                    Endpoint = endpoint,
+                    HttpStatus = code,
+                    ElapsedMs = elapsedMs,
+                    RetryAfterSeconds = retryAfter > 0f ? retryAfter : (reason == OsmFailureReason.RateLimit ? 10f : 4f),
+                    ByteCount = 0
+                };
+            }
+
+            string text = req.downloadHandler != null ? req.downloadHandler.text : null;
+            int bytes = !string.IsNullOrEmpty(text) ? Encoding.UTF8.GetByteCount(text) : 0;
+
+            if (string.IsNullOrEmpty(text))
+            {
+                return new OsmFetchResult
+                {
+                    Success = false,
+                    FailureReason = OsmFailureReason.EmptyData,
+                    ErrorMessage = "Server returned empty body",
+                    Endpoint = endpoint,
+                    HttpStatus = code,
+                    ElapsedMs = elapsedMs,
+                    RetryAfterSeconds = 4f,
+                    ByteCount = 0
+                };
+            }
+
+            OsmFailureReason parseReason = TryParseOverpassJson(text, coord, originLat, originLon, out MapTileData parsed, out string parseErr);
+            if (parseReason != OsmFailureReason.None)
+            {
+                return new OsmFetchResult
+                {
+                    Success = false,
+                    FailureReason = parseReason,
+                    ErrorMessage = parseErr,
+                    Endpoint = endpoint,
+                    HttpStatus = code,
+                    ElapsedMs = elapsedMs,
+                    RetryAfterSeconds = parseReason == OsmFailureReason.RateLimit ? 10f : 4f,
+                    ByteCount = bytes
+                };
+            }
+
+            if (parsed.Roads.Count == 0 && parsed.Buildings.Count == 0)
+            {
+                return new OsmFetchResult
+                {
+                    Success = false,
+                    FailureReason = OsmFailureReason.EmptyData,
+                    ErrorMessage = "No roads or buildings in tile response",
+                    Endpoint = endpoint,
+                    HttpStatus = code,
+                    ElapsedMs = elapsedMs,
+                    RetryAfterSeconds = 8f,
+                    ByteCount = bytes
+                };
+            }
+
+            rawJson = text;
+            return new OsmFetchResult
+            {
+                Success = true,
+                Data = parsed,
+                FromCache = false,
+                FailureReason = OsmFailureReason.None,
+                Endpoint = endpoint,
+                HttpStatus = code,
+                ElapsedMs = elapsedMs,
+                ByteCount = bytes
+            };
+        }
+
+        private static float ParseRetryAfterSeconds(string headerVal)
+        {
+            if (string.IsNullOrEmpty(headerVal)) return 0f;
+            if (float.TryParse(headerVal.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out float secs))
+                return Mathf.Clamp(secs, 2f, 120f);
+            if (DateTimeOffset.TryParse(headerVal.Trim(), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out DateTimeOffset dt))
+            {
+                float diff = (float)(dt - DateTimeOffset.UtcNow).TotalSeconds;
+                return Mathf.Clamp(diff, 2f, 120f);
+            }
+            return 0f;
         }
 
         private static string BuildOverpassQuery(double south, double west, double north, double east)
@@ -178,44 +521,93 @@ namespace BusGame.Map
                 south, west, north, east);
         }
 
-        private static async Task<(string json, string error)> PostOverpassAsync(string url, string query)
+        public static OsmFailureReason TryParseOverpassJson(
+            string json, TileCoord coord, double originLat, double originLon,
+            out MapTileData tile, out string error)
         {
-            byte[] bodyRaw = Encoding.UTF8.GetBytes("data=" + UnityWebRequest.EscapeURL(query));
-
-            using (UnityWebRequest req = new UnityWebRequest(url, "POST"))
+            tile = null;
+            error = string.Empty;
+            if (string.IsNullOrEmpty(json))
             {
-                req.uploadHandler = new UploadHandlerRaw(bodyRaw);
-                req.downloadHandler = new DownloadHandlerBuffer();
-                req.SetRequestHeader("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8");
-                req.SetRequestHeader("User-Agent", "CityBusOpenWorldUnity/1.2 (Android)");
-                req.timeout = 20;
+                error = "Empty JSON string";
+                return OsmFailureReason.EmptyData;
+            }
+            if (json[0] == '\uFEFF') json = json.Substring(1);
+            json = json.TrimStart();
 
-                var op = req.SendWebRequest();
-                while (!op.isDone) await Task.Yield();
+            if (json.Length == 0)
+            {
+                error = "Whitespace-only response";
+                return OsmFailureReason.EmptyData;
+            }
 
-                if (req.result == UnityWebRequest.Result.Success)
+            if (json[0] != '{')
+            {
+                string lower = json.Length > 200 ? json.Substring(0, 200).ToLowerInvariant() : json.ToLowerInvariant();
+                if (lower.Contains("too many requests") || lower.Contains("rate limit"))
                 {
-                    string text = req.downloadHandler.text;
-                    if (!string.IsNullOrEmpty(text) && text.Contains("\"elements\""))
-                        return (text, string.Empty);
-                    return (null, "OP BadJSON");
+                    error = "Overpass text rate-limit error";
+                    return OsmFailureReason.RateLimit;
+                }
+                if (lower.Contains("timeout") || lower.Contains("runtime error"))
+                {
+                    error = "Overpass server timeout message";
+                    return OsmFailureReason.Timeout;
+                }
+                error = "Non-JSON response (HTML/XML)";
+                return OsmFailureReason.ParseError;
+            }
+
+            try
+            {
+                var root = SimpleJson.DeserializeObject(json);
+                if (root == null)
+                {
+                    error = "JSON root deserialized to null";
+                    return OsmFailureReason.ParseError;
+                }
+                if (root.TryGetValue("remark", out object remarkObj) && remarkObj is string remark && !string.IsNullOrEmpty(remark))
+                {
+                    if (remark.IndexOf("timed out", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        error = "Overpass remark timeout: " + remark;
+                        return OsmFailureReason.Timeout;
+                    }
+                    if (remark.IndexOf("out of memory", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        error = "Overpass remark memory limit: " + remark;
+                        return OsmFailureReason.HttpError;
+                    }
+                }
+                if (!root.TryGetValue("elements", out object elementsObj) || !(elementsObj is List<object> elements))
+                {
+                    error = "Missing 'elements' array in JSON";
+                    return OsmFailureReason.ParseError;
+                }
+                if (elements.Count == 0)
+                {
+                    error = "JSON 'elements' array is empty";
+                    return OsmFailureReason.EmptyData;
                 }
 
-                string err = req.responseCode > 0 ? $"HTTP {req.responseCode}" : req.error;
-                Debug.LogWarning($"[OsmOverpassClient] Overpass request failed ({url}): {err}");
-                return (null, err);
+                tile = ParseElementsList(elements, coord, originLat, originLon);
+                return OsmFailureReason.None;
+            }
+            catch (Exception ex)
+            {
+                error = "JSON parse exception: " + ex.Message;
+                return OsmFailureReason.ParseError;
             }
         }
 
         public static MapTileData ParseOverpassJson(string json, TileCoord coord, double originLat, double originLon)
         {
-            if (string.IsNullOrEmpty(json)) return null;
-            if (json[0] == '\uFEFF') json = json.Substring(1);
+            TryParseOverpassJson(json, coord, originLat, originLon, out MapTileData tile, out _);
+            return tile;
+        }
 
-            var root = SimpleJson.DeserializeObject(json);
-            if (root == null || !root.TryGetValue("elements", out object elementsObj)) return null;
-            if (!(elementsObj is List<object> elements)) return null;
-
+        private static MapTileData ParseElementsList(List<object> elements, TileCoord coord, double originLat, double originLon)
+        {
             var nodes = new Dictionary<long, (double lat, double lon, bool isSignal)>();
             var ways = new List<Dictionary<string, object>>();
 
@@ -290,9 +682,7 @@ namespace BusGame.Map
                 if (tags.TryGetValue("highway", out object highwayObj) && highwayObj is string hwType)
                 {
                     if (IsDrivableHighway(hwType))
-                    {
                         tile.Roads.Add(BuildRoad(wayId, hwType, tags, worldPoints, nodeIdList));
-                    }
                 }
                 else if (tags.ContainsKey("building") && worldPoints.Count >= 3)
                 {
@@ -513,14 +903,10 @@ namespace BusGame.Map
             {
                 Vector2 p = new Vector2(pts[i].x, pts[i].z);
                 if (list.Count == 0 || Vector2.SqrMagnitude(list[list.Count - 1] - p) > 0.04f)
-                {
                     list.Add(p);
-                }
             }
             if (list.Count > 2 && Vector2.SqrMagnitude(list[0] - list[list.Count - 1]) < 0.25f)
-            {
                 list.RemoveAt(list.Count - 1);
-            }
             return list;
         }
 
@@ -542,6 +928,7 @@ namespace BusGame.Map
             return false;
         }
 
+        /// <summary>Kept ONLY for explicit offline test fixtures (never called automatically on failure).</summary>
         public static MapTileData GenerateFallbackTile(TileCoord coord, float tileSizeMeters)
         {
             var tile = new MapTileData
@@ -554,7 +941,6 @@ namespace BusGame.Map
             float cx = coord.x * tileSizeMeters;
             float cz = coord.z * tileSizeMeters;
             float step = tileSizeMeters / 3f;
-
             long idCounter = ((long)coord.x * 100000L) + coord.z * 1000L;
 
             for (int i = -1; i <= 1; i++)
@@ -567,95 +953,22 @@ namespace BusGame.Map
                 long vBase = Math.Abs(idCounter) * 100 + (i + 2) * 10;
                 tile.Roads.Add(new OsmRoad
                 {
-                    WayId = vBase,
-                    Name = $"Avenue {coord.x}_{i}",
-                    HighwayType = hw,
-                    WidthMeters = roadWidth,
-                    SpeedLimitKmh = speed,
-                    Lanes = 2,
-                    Points = new List<Vector3>
-                    {
-                        new Vector3(cx + offset, 0f, cz - half),
-                        new Vector3(cx + offset, 0f, cz),
-                        new Vector3(cx + offset, 0f, cz + half)
-                    },
+                    WayId = vBase, Name = $"Avenue {coord.x}_{i}", HighwayType = hw,
+                    WidthMeters = roadWidth, SpeedLimitKmh = speed, Lanes = 2,
+                    Points = new List<Vector3> { new Vector3(cx + offset, 0f, cz - half), new Vector3(cx + offset, 0f, cz), new Vector3(cx + offset, 0f, cz + half) },
                     NodeIds = new List<long> { vBase + 1, vBase + 2, vBase + 3 }
                 });
 
                 long hBase = Math.Abs(idCounter) * 100 + (i + 6) * 10;
                 tile.Roads.Add(new OsmRoad
                 {
-                    WayId = hBase,
-                    Name = $"Street {coord.z}_{i}",
-                    HighwayType = hw,
-                    WidthMeters = roadWidth,
-                    SpeedLimitKmh = speed,
-                    Lanes = 2,
-                    Points = new List<Vector3>
-                    {
-                        new Vector3(cx - half, 0f, cz + offset),
-                        new Vector3(cx, 0f, cz + offset),
-                        new Vector3(cx + half, 0f, cz + offset)
-                    },
+                    WayId = hBase, Name = $"Street {coord.z}_{i}", HighwayType = hw,
+                    WidthMeters = roadWidth, SpeedLimitKmh = speed, Lanes = 2,
+                    Points = new List<Vector3> { new Vector3(cx - half, 0f, cz + offset), new Vector3(cx, 0f, cz + offset), new Vector3(cx + half, 0f, cz + offset) },
                     NodeIds = new List<long> { hBase + 1, hBase + 2, hBase + 3 }
                 });
             }
-
-            tile.TrafficSignals.Add(new OsmTrafficSignal
-            {
-                NodeId = Math.Abs(idCounter) * 100 + 999,
-                WorldPos = new Vector3(cx, 0f, cz)
-            });
-
-            System.Random rng = new System.Random(coord.GetHashCode() ^ 0x5F3759DF);
-            for (int bx = -1; bx <= 1; bx++)
-            {
-                for (int bz = -1; bz <= 1; bz++)
-                {
-                    float blockCenterX = cx + (bx + 0.5f) * step * 0.65f;
-                    float blockCenterZ = cz + (bz + 0.5f) * step * 0.65f;
-                    if (Mathf.Abs(blockCenterX - cx) < 18f || Mathf.Abs(blockCenterZ - cz) < 18f)
-                        continue;
-
-                    if (bx == 0 && bz == 0)
-                    {
-                        tile.Areas.Add(new OsmPolygonArea
-                        {
-                            WayId = idCounter + 500,
-                            IsWater = false,
-                            FootprintXZ = MakeRect(blockCenterX, blockCenterZ, 45f, 45f)
-                        });
-                        continue;
-                    }
-
-                    float w = 22f + (float)rng.NextDouble() * 18f;
-                    float d = 22f + (float)rng.NextDouble() * 18f;
-                    float h = 10f + (float)rng.NextDouble() * 26f;
-
-                    tile.Buildings.Add(new OsmBuilding
-                    {
-                        WayId = idCounter + bx * 10 + bz,
-                        HeightMeters = h,
-                        ColorVariant = rng.Next(0, 4),
-                        FootprintXZ = MakeRect(blockCenterX, blockCenterZ, w, d)
-                    });
-                }
-            }
-
             return tile;
-        }
-
-        private static List<Vector2> MakeRect(float cx, float cz, float w, float d)
-        {
-            float hw = w * 0.5f;
-            float hd = d * 0.5f;
-            return new List<Vector2>
-            {
-                new Vector2(cx - hw, cz - hd),
-                new Vector2(cx + hw, cz - hd),
-                new Vector2(cx + hw, cz + hd),
-                new Vector2(cx - hw, cz + hd)
-            };
         }
     }
 }

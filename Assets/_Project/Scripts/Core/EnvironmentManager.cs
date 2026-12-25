@@ -62,6 +62,7 @@ namespace BusGame.Core
         {
             timeOfDayHours = Mathf.Repeat(hour0To24, 24f);
             UpdateDayNightLighting();
+            NightStreetLightGroup.ForceRefresh(1.0f);
             if (_reflectionProbe != null) _reflectionProbe.RenderProbe();
         }
 
@@ -281,7 +282,8 @@ namespace BusGame.Core
             if (_moonLight != null)
             {
                 // Dedicated soft cool-blue moonlight angled from above at dusk/night
-                float moonFade = Mathf.SmoothStep(0.18f, 0.85f, nightFactor);
+                float mt = Mathf.Clamp01((nightFactor - 0.18f) / 0.67f);
+                float moonFade = mt * mt * (3f - 2f * mt);
                 _moonLight.intensity = moonFade * 0.44f * Mathf.Lerp(1f, 0.62f, _rainBlend);
                 _moonLight.enabled = _moonLight.intensity > 0.01f;
             }
