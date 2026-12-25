@@ -211,14 +211,19 @@ namespace BusGame.UI
                 gpsBtn.interactable = false;
                 _locationStatusText.text = "Acquiring GPS fix...";
                 var lp = new LocationProvider();
-                var coord = await lp.GetDeviceGpsOrFallbackAsync(GameSettings.Current.defaultLat, GameSettings.Current.defaultLon);
+                var res = await lp.GetAccurateDeviceGpsAsync(22f, msg => _locationStatusText.text = msg);
                 gpsBtn.interactable = true;
 
-                _latInput.text = coord.Latitude.ToString("F5", CultureInfo.InvariantCulture);
-                _lonInput.text = coord.Longitude.ToString("F5", CultureInfo.InvariantCulture);
-                _locationStatusText.text = coord.FromDeviceGps
-                    ? "Device GPS acquired!"
-                    : "GPS unavailable; using fallback coordinates.";
+                if (res.Success)
+                {
+                    _latInput.text = res.Latitude.ToString("F6", CultureInfo.InvariantCulture);
+                    _lonInput.text = res.Longitude.ToString("F6", CultureInfo.InvariantCulture);
+                    _locationStatusText.text = $"Device GPS acquired (±{Mathf.RoundToInt(res.AccuracyMeters)} m)!";
+                }
+                else
+                {
+                    _locationStatusText.text = res.ErrorMessage;
+                }
             });
 
             _resumeLastPosBtn.onClick.AddListener(() => OnResumeLastPositionRequested?.Invoke());

@@ -30,6 +30,9 @@ namespace BusGame.Core
         private NativeHudControlsUI _nativeHudUi;
         private GameObject _safetyFloor;
         private bool _waitingForFirstTile;
+        private int _worldLoadSessionId;
+        private double _pendingLat;
+        private double _pendingLon;
         private double _pendingHeadingY;
 
         private BuiltBusRig _busRig;
@@ -219,6 +222,8 @@ namespace BusGame.Core
         private async void HandleFirstTileLoaded(LoadedMapTile tile)
         {
             if (tile == null) return;
+            bool isCenterTile = tile.Coord.x == 0 && tile.Coord.z == 0;
+
             string status;
             if (tile.Data != null && tile.Data.IsFallbackSynthetic)
             {
@@ -231,24 +236,41 @@ namespace BusGame.Core
                 int bCount = tile.Data != null ? tile.Data.Buildings.Count : 0;
                 status = $"OSM Live ({rCount}R/{bCount}B)";
             }
-            _nativeHudUi?.SetWorldLoading(false, status);
 
-            if (!_waitingForFirstTile) return;
-            _waitingForFirstTile = false;
-
-            _loadingScreenUi?.SetProgress(0.95f, "Placing bus & starting engine...");
-            if (_safetyFloor != null)
+            if (!_waitingForFirstTile)
             {
-                _safetyFloor.SetActive(false); // Real streamed terrain & roads now have MeshColliders
+                if (isCenterTile) _nativeHudUi?.SetWorldLoading(false, status);
+                return;
             }
 
+            // Strictly wait for the player's CENTER tile (0,0) before revealing the bus or entering Playing!
+            if (!isCenterTile)
+            {
+                _loadingScreenUi?.SetProgress(0.68f, "Waiting for starting area map...");
+                return;
+            }
+
+            int session = _worldLoadSessionId;
+            _waitingForFirstTile = false;
+            _nativeHudUi?.SetWorldLoading(false, status);
+
+            _loadingScreenUi?.SetProgress(0.92f, "Placing bus on nearest road...");
+            if (_safetyFloor != null)
+            {
+                _safetyFloor.SetActive(false);
+            }
+
+            // Sync newly created MeshColliders so downward raycast hits the exact road surface on this frame!
+            Physics.SyncTransforms();
             SnapBusToNearestRoad((float)_pendingHeadingY);
             _busRig.Controller.SetFrozen(false);
             _cameraController.SnapBehindTarget();
-            _loadingScreenUi?.SetProgress(1f, "Ready!");
+            foreach (var mm in UnityCompat.FindAllObjects<MinimapRenderer>())
+                mm.ForceRefresh();
 
+            _loadingScreenUi?.SetProgress(1f, "Ready!");
             await Task.Delay(350);
-            if (this != null && _stateManager.CurrentState == GameState.Loading)
+            if (this != null && session == _worldLoadSessionId && _stateManager.CurrentState == GameState.Loading)
             {
                 _stateManager.SetState(GameState.Playing);
             }
@@ -258,36 +280,51 @@ namespace BusGame.Core
         {
             try
             {
-                _trafficManager.ClearAllTraffic();
-                _pedestrianManager.ClearAll();
-                _originShifter.ResetOrigin();
-
-                if (_safetyFloor != null) _safetyFloor.SetActive(true);
-                _waitingForFirstTile = true;
+                int session = ++_worldLoadSessionId;
+                _pendingLat = lat;
+                _pendingLon = lon;
                 _pendingHeadingY = headingY;
 
-                // Show dedicated full-screen loading page until the center tile is ready
+                // Show full-screen loading screen IMMEDIATELY before clearing old world or moving bus
                 _loadingScreenUi?.BeginLoading(lat, lon);
                 _stateManager.SetState(GameState.Loading);
+                _waitingForFirstTile = true;
 
-                // Freeze physics while map tile downloads so bus NEVER falls into the void!
+                // Clear old world completely first
+                _trafficManager.ClearAllTraffic();
+                _pedestrianManager.ClearAll();
+                _mapManager.ClearAllTiles();
+                _originShifter.ResetOrigin();
+
+                foreach (var mm in UnityCompat.FindAllObjects<MinimapRenderer>())
+                    mm.ClearAndRefresh();
+
+                if (_safetyFloor != null) _safetyFloor.SetActive(true);
+
+                // Keep bus frozen while map downloads so it never appears falling before the map loads
                 _busRig.Controller.SetFrozen(true);
                 _busRig.Controller.ResetPhysicsAt(new Vector3(0f, 0.8f, 0f), Quaternion.Euler(0f, headingY, 0f));
                 _cameraController.SnapBehindTarget();
 
-                _nativeHudUi?.SetWorldLoading(false, "Loading...");
+                _nativeHudUi?.SetWorldLoading(true, "Loading...");
                 _mapManager.Initialize(lat, lon, _busRig.Root.transform, _originShifter);
 
-                // Safety timeout: if network takes longer than 16s, enter world cleanly on fallback floor
-                await Task.Delay(16000);
-                if (this != null && _waitingForFirstTile)
+                // Wait up to 35s for center tile (0,0). NEVER dump player into an empty world!
+                await Task.Delay(35000);
+                if (this != null && session == _worldLoadSessionId && _waitingForFirstTile)
                 {
-                    _waitingForFirstTile = false;
-                    _nativeHudUi?.SetWorldLoading(false, "Offline");
-                    _busRig.Controller.SetFrozen(false);
-                    _cameraController.SnapBehindTarget();
-                    if (_stateManager.CurrentState == GameState.Loading)
-                        _stateManager.SetState(GameState.Playing);
+                    string reason = string.IsNullOrEmpty(_mapManager.LastOsmError)
+                        ? "Map server did not respond in time."
+                        : _mapManager.LastOsmError;
+                    _loadingScreenUi?.ShowError(
+                        $"Could not load map around ({lat:F4}, {lon:F4}).\n{reason}",
+                        onRetry: () => StartWorldAt(_pendingLat, _pendingLon, (float)_pendingHeadingY),
+                        onBackToSelect: () =>
+                        {
+                            _worldLoadSessionId++;
+                            _waitingForFirstTile = false;
+                            _stateManager.SetState(GameState.LocationSelect);
+                        });
                 }
             }
             catch (System.Exception ex)

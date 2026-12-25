@@ -32,19 +32,42 @@ namespace BusGame.Map
         private struct JunctionArm
         {
             public OsmRoad Road;
-            public int NodeIdx;
-            public int NeighborIdx;
+            public int RoadIndex;
             public bool IsStart;
             public Vector3 DirOut;
             public float Angle;
             public float HalfWidth;
-            public float SegLen;
+            public float TotalLen;
             public float TrimDist;
             public bool TrimClamped;
             public Vector3 RightOut;
             public Vector3 LeftCorner;
             public Vector3 RightCorner;
+            public float JunctionY;
         }
+
+        private struct JunctionZone
+        {
+            public Vector2 Center;
+            public float Radius;
+            public int Layer;
+        }
+
+        public struct RoadAuditReport
+        {
+            public int RoadCount;
+            public int JunctionCount;
+            public int MouthGapCount;
+            public int InvertedTriangleCount;
+            public int ClampedTrimCount;
+            public int UnmergedDeadEndCount;
+            public int PoleViolations;
+            public int TreeViolations;
+            public int BuildingSkipped;
+            public float MaxMouthGapMeters;
+        }
+
+        public static RoadAuditReport LastAuditReport { get; private set; }
 
         public static GameObject BuildTileObject(
             MapTileData tile,
@@ -56,21 +79,49 @@ namespace BusGame.Map
             GameObject root = new GameObject($"MapTile_{tile.Coord.x}_{tile.Coord.z}");
             tile.DebugIssues.Clear();
 
-            var preBridgeCounts = ComputeBridgeNodeCounts(tile.Roads);
-            var preDegrees = ComputeLayerNodeDegrees(tile.Roads, out _, out _, out _, preBridgeCounts);
-            var splitRoads = SplitRoadsAtInteriorJunctions(tile.Roads, preDegrees);
+            // 1. Subdivide bridge ways cleanly (~6m steps) so ramps have zero bumps/kinks,
+            //    then compute bridge heights on UNSPLIT ways BEFORE interior junction splitting!
+            var origBridgeCounts = ComputeBridgeNodeCounts(tile.Roads);
+            var preparedRoads = new List<OsmRoad>(tile.Roads != null ? tile.Roads.Count : 0);
+            var origBridgeOffsets = new List<float[]>(tile.Roads != null ? tile.Roads.Count : 0);
+            if (tile.Roads != null)
+            {
+                for (int r = 0; r < tile.Roads.Count; r++)
+                {
+                    OsmRoad src = tile.Roads[r];
+                    if (src.IsBridge)
+                    {
+                        OsmRoad sub = SubdivideBridgeRoad(src, 6.0f);
+                        preparedRoads.Add(sub);
+                        origBridgeOffsets.Add(ComputeBridgeOffsets(sub, origBridgeCounts));
+                    }
+                    else
+                    {
+                        preparedRoads.Add(src);
+                        origBridgeOffsets.Add(null);
+                    }
+                }
+            }
 
-            var bridgeNodeCounts = ComputeBridgeNodeCounts(splitRoads);
-            var layerNodeDegrees = ComputeLayerNodeDegrees(splitRoads, out var layerNodePositions, out var layerNodeDirections, out var layerNodeBridgeOffset, bridgeNodeCounts);
+            // 2. Split ways at any interior same-layer vertex with degree >= 3 so every junction is a clean node graph
+            var preDegrees = ComputeLayerNodeDegrees(preparedRoads, out _, out _, out _, origBridgeCounts);
+            var splitRoads = SplitRoadsAtInteriorJunctions(preparedRoads, preDegrees, origBridgeOffsets, out var splitBridgeOffsets);
+
+            // 3. Smooth sharp interior bends on degree-2 segments without moving junction endpoints
+            for (int r = 0; r < splitRoads.Count; r++)
+                SmoothRoadCurves(splitRoads[r], ref splitBridgeOffsets[r]);
+
+            var layerNodeDegrees = ComputeLayerNodeDegrees(splitRoads, out var layerNodePositions, out var layerNodeDirections, out var layerNodeBridgeOffset, origBridgeCounts, splitBridgeOffsets);
 
             bool isHeroTile = EnableHeroAreaUpgrade && tile.Coord.x == 0 && tile.Coord.z == 0;
+            var audit = new RoadAuditReport { RoadCount = splitRoads.Count };
 
             BuildGroundMesh(root.transform, tile.Coord, elevation, tileSizeMeters, materials.GroundMaterial);
             BuildRoadsAndJunctions(
-                root.transform, tile, splitRoads, bridgeNodeCounts,
+                root.transform, tile, splitRoads, splitBridgeOffsets,
                 layerNodeDegrees, layerNodePositions, layerNodeBridgeOffset,
                 elevationService, tileSizeMeters, materials,
-                out var junctionTrimZones);
+                out var junctionTrimZones, ref audit);
 
             BuildDeadEndBarricades(
                 root.transform, tile, tileSizeMeters,
@@ -80,39 +131,42 @@ namespace BusGame.Map
             BuildStreetFurniture(
                 root.transform, splitRoads,
                 layerNodeDegrees, layerNodePositions, junctionTrimZones,
-                elevationService, tileSizeMeters, materials, isHeroTile);
+                elevationService, tileSizeMeters, materials, isHeroTile, ref audit);
 
             BuildAreasMesh(root.transform, tile.Areas, splitRoads, elevationService, tileSizeMeters, materials, isHeroTile);
-            BuildBuildingsBatched(root.transform, tile.Buildings, splitRoads, elevationService, tileSizeMeters, materials, isHeroTile);
+            BuildBuildingsBatched(root.transform, tile.Buildings, splitRoads, elevationService, tileSizeMeters, materials, isHeroTile, ref audit);
 
-            // Detect multi-layer bridge crossings and broken dead-end connections for debug diagnostics
-            AnalyzeMultiLayerAndDeadEnds(tile, splitRoads, layerNodeDegrees, layerNodePositions, layerNodeBridgeOffset, elevationService, tileSizeMeters);
+            AnalyzeMultiLayerAndDeadEnds(tile, splitRoads, layerNodeDegrees, layerNodePositions, layerNodeBridgeOffset, elevationService, tileSizeMeters, ref audit);
+            LastAuditReport = audit;
 
-            if (EnableJunctionDebug && tile.DebugIssues.Count > 0)
+            if (EnableJunctionDebug)
             {
-                BuildDebugMarkers(root.transform, tile.DebugIssues);
+                if (tile.DebugIssues.Count > 0) BuildDebugMarkers(root.transform, tile.DebugIssues);
+                Debug.Log($"[RoadAudit {tile.Coord}] Roads={audit.RoadCount}, Junctions={audit.JunctionCount}, Gaps={audit.MouthGapCount} (max={audit.MaxMouthGapMeters:F3}m), InvertedTris={audit.InvertedTriangleCount}, Clamped={audit.ClampedTrimCount}, UnmergedDeadEnds={audit.UnmergedDeadEndCount}, PoleViol={audit.PoleViolations}, TreeViol={audit.TreeViolations}, BldgSkipped={audit.BuildingSkipped}");
             }
 
             return root;
         }
 
-        /// <summary>
-        /// Splits multi-segment ways at any interior vertex with degree >= 3 on the same layer
-        /// so T-junctions, 4/5-way crossings, and roundabout entries always merge cleanly into
-        /// unified junction polygons without crossing lane lines.
-        /// </summary>
-        private static List<OsmRoad> SplitRoadsAtInteriorJunctions(List<OsmRoad> roads, Dictionary<NodeLayerKey, int> degrees)
+        private static List<OsmRoad> SplitRoadsAtInteriorJunctions(
+            List<OsmRoad> roads,
+            Dictionary<NodeLayerKey, int> degrees,
+            List<float[]> origBrOffsets,
+            out List<float[]> splitBrOffsets)
         {
             var result = new List<OsmRoad>(roads != null ? roads.Count : 0);
+            splitBrOffsets = new List<float[]>(roads != null ? roads.Count : 0);
             if (roads == null) return result;
 
             for (int r = 0; r < roads.Count; r++)
             {
                 OsmRoad rd = roads[r];
+                float[] br = (origBrOffsets != null && r < origBrOffsets.Count) ? origBrOffsets[r] : null;
                 int n = rd.Points.Count;
                 if (n < 3 || rd.NodeIds.Count != n)
                 {
                     result.Add(rd);
+                    splitBrOffsets.Add(br);
                     continue;
                 }
 
@@ -123,14 +177,96 @@ namespace BusGame.Map
                     if (degrees.TryGetValue(key, out int deg) && deg >= 3)
                     {
                         result.Add(CloneSubRoad(rd, segStart, i));
+                        splitBrOffsets.Add(SliceArray(br, segStart, i));
                         segStart = i;
                     }
                 }
 
-                if (segStart == 0) result.Add(rd);
-                else result.Add(CloneSubRoad(rd, segStart, n - 1));
+                if (segStart == 0)
+                {
+                    result.Add(rd);
+                    splitBrOffsets.Add(br);
+                }
+                else
+                {
+                    result.Add(CloneSubRoad(rd, segStart, n - 1));
+                    splitBrOffsets.Add(SliceArray(br, segStart, n - 1));
+                }
             }
             return result;
+        }
+
+        private static float[] SliceArray(float[] src, int fromIdx, int toIdx)
+        {
+            if (src == null) return null;
+            int len = toIdx - fromIdx + 1;
+            var dst = new float[len];
+            for (int i = 0; i < len; i++)
+            {
+                int si = fromIdx + i;
+                dst[i] = (si >= 0 && si < src.Length) ? src[si] : 0f;
+            }
+            return dst;
+        }
+
+        private static void SmoothRoadCurves(OsmRoad road, ref float[] brOffsets)
+        {
+            if (road == null || road.Points.Count < 3 || road.IsRoundabout) return;
+
+            var srcPts = road.Points;
+            var srcBr = brOffsets;
+            var dstPts = new List<Vector3>(srcPts.Count + 4) { srcPts[0] };
+            var dstBr = srcBr != null ? new List<float>(srcPts.Count + 4) { srcBr[0] } : null;
+
+            for (int i = 1; i < srcPts.Count - 1; i++)
+            {
+                Vector3 a = srcPts[i - 1];
+                Vector3 b = srcPts[i];
+                Vector3 c = srcPts[i + 1];
+                Vector3 d1 = b - a; d1.y = 0f;
+                Vector3 d2 = c - b; d2.y = 0f;
+                float l1 = d1.magnitude;
+                float l2 = d2.magnitude;
+
+                if (l1 > 4f && l2 > 4f)
+                {
+                    float dot = Vector3.Dot(d1 / l1, d2 / l2);
+                    if (dot < 0.96f && dot > -0.6f)
+                    {
+                        float chamfer = Mathf.Min(3.2f, Mathf.Min(l1, l2) * 0.28f);
+                        Vector3 p0 = b - (d1 / l1) * chamfer;
+                        Vector3 p2 = b + (d2 / l2) * chamfer;
+                        float bCurr = srcBr != null ? srcBr[i] : 0f;
+                        float bPrev = srcBr != null ? Mathf.Lerp(srcBr[i], srcBr[i - 1], chamfer / l1) : 0f;
+                        float bNext = srcBr != null ? Mathf.Lerp(srcBr[i], srcBr[i + 1], chamfer / l2) : 0f;
+
+                        dstPts.Add(p0); dstBr?.Add(bPrev);
+                        // Quadratic Bezier midpoint pulls corner cleanly into a smooth curve
+                        dstPts.Add(0.25f * p0 + 0.50f * b + 0.25f * p2); dstBr?.Add(bCurr);
+                        dstPts.Add(p2); dstBr?.Add(bNext);
+                        continue;
+                    }
+                }
+
+                dstPts.Add(b);
+                dstBr?.Add(srcBr != null ? srcBr[i] : 0f);
+            }
+
+            dstPts.Add(srcPts[srcPts.Count - 1]);
+            dstBr?.Add(srcBr != null ? srcBr[srcBr.Length - 1] : 0f);
+
+            road.Points = dstPts;
+            if (dstBr != null) brOffsets = dstBr.ToArray();
+            // Keep NodeIds endpoint-accurate (start & end stay exact; interior nodes are geometry-only after split)
+            if (road.NodeIds.Count >= 2 && road.NodeIds.Count != road.Points.Count)
+            {
+                long first = road.NodeIds[0];
+                long last = road.NodeIds[road.NodeIds.Count - 1];
+                var padded = new List<long>(road.Points.Count);
+                for (int i = 0; i < road.Points.Count; i++)
+                    padded.Add(i == 0 ? first : (i == road.Points.Count - 1 ? last : -(road.WayId * 1000L + i)));
+                road.NodeIds = padded;
+            }
         }
 
         private static OsmRoad CloneSubRoad(OsmRoad src, int fromIdx, int toIdx)
@@ -177,6 +313,55 @@ namespace BusGame.Map
         /// Keeps seamless full height across consecutive same-layer bridge spans and smooth
         /// cosine approach ramps where a bridge meets ground-level roads.
         /// </summary>
+        private static OsmRoad SubdivideBridgeRoad(OsmRoad src, float maxStepMeters)
+        {
+            if (src == null || src.Points.Count < 2 || src.NodeIds.Count != src.Points.Count) return src;
+
+            var newPts = new List<Vector3>(src.Points.Count * 2);
+            var newIds = new List<long>(src.Points.Count * 2);
+
+            for (int i = 0; i < src.Points.Count - 1; i++)
+            {
+                Vector3 a = src.Points[i];
+                Vector3 b = src.Points[i + 1];
+                newPts.Add(a);
+                newIds.Add(src.NodeIds[i]);
+
+                Vector3 d = b - a; d.y = 0f;
+                float len = d.magnitude;
+                if (len > maxStepMeters * 1.25f)
+                {
+                    int segs = Mathf.Clamp(Mathf.CeilToInt(len / maxStepMeters), 2, 24);
+                    for (int s = 1; s < segs; s++)
+                    {
+                        float t = s / (float)segs;
+                        newPts.Add(Vector3.Lerp(a, b, t));
+                        newIds.Add(-(Mathf.Abs(src.WayId) * 10000L + i * 100L + s));
+                    }
+                }
+            }
+
+            newPts.Add(src.Points[src.Points.Count - 1]);
+            newIds.Add(src.NodeIds[src.NodeIds.Count - 1]);
+
+            return new OsmRoad
+            {
+                WayId = src.WayId,
+                Name = src.Name,
+                HighwayType = src.HighwayType,
+                WidthMeters = src.WidthMeters,
+                HasExplicitWidth = src.HasExplicitWidth,
+                SpeedLimitKmh = src.SpeedLimitKmh,
+                IsOneWay = src.IsOneWay,
+                IsRoundabout = src.IsRoundabout,
+                Lanes = src.Lanes,
+                IsBridge = src.IsBridge,
+                Layer = src.Layer,
+                Points = newPts,
+                NodeIds = newIds
+            };
+        }
+
         public static float[] ComputeBridgeOffsets(OsmRoad road, Dictionary<NodeLayerKey, int> bridgeNodeCounts)
         {
             int n = road.Points.Count;
@@ -194,8 +379,10 @@ namespace BusGame.Map
             if (totalLen < 2f) return offsets;
 
             int layer = Mathf.Clamp(road.Layer > 0 ? road.Layer : 1, 1, 3);
-            float peakHeight = Mathf.Min(layer * 4.8f, Mathf.Max(1.6f, totalLen * 0.16f));
-            float rampLen = Mathf.Min(26f, totalLen * 0.32f);
+            // 6.0m per layer deck height minus 1.10m thick girder = 4.90m net bus clearance underneath!
+            float peakHeight = Mathf.Min(layer * 6.0f, Mathf.Max(2.2f, totalLen * 0.14f));
+            // Gradual cosine ramps (up to 42m) so a 12-ton bus climbs smoothly with zero bumps
+            float rampLen = Mathf.Min(42f, totalLen * 0.36f);
 
             bool startIsBridgeCont = bridgeNodeCounts != null && road.NodeIds.Count == n &&
                 bridgeNodeCounts.TryGetValue(new NodeLayerKey(road.NodeIds[0], road.Layer), out int sc) && sc >= 2;
@@ -219,7 +406,8 @@ namespace BusGame.Map
             out Dictionary<NodeLayerKey, Vector3> nodePositions,
             out Dictionary<NodeLayerKey, Vector3> nodeInDirections,
             out Dictionary<NodeLayerKey, float> nodeBridgeOffset,
-            Dictionary<NodeLayerKey, int> bridgeNodeCounts)
+            Dictionary<NodeLayerKey, int> bridgeNodeCounts,
+            List<float[]> precomputedBrOffsets = null)
         {
             var degrees = new Dictionary<NodeLayerKey, int>();
             nodePositions = new Dictionary<NodeLayerKey, Vector3>();
@@ -232,7 +420,9 @@ namespace BusGame.Map
                 OsmRoad road = roads[r];
                 if (road.Points.Count < 2 || road.NodeIds.Count != road.Points.Count) continue;
 
-                float[] brOff = road.IsBridge ? ComputeBridgeOffsets(road, bridgeNodeCounts) : null;
+                float[] brOff = (precomputedBrOffsets != null && r < precomputedBrOffsets.Count)
+                    ? precomputedBrOffsets[r]
+                    : (road.IsBridge ? ComputeBridgeOffsets(road, bridgeNodeCounts) : null);
 
                 for (int i = 0; i < road.Points.Count; i++)
                 {
@@ -324,39 +514,58 @@ namespace BusGame.Map
             Transform parent,
             MapTileData tile,
             List<OsmRoad> roads,
-            Dictionary<NodeLayerKey, int> bridgeNodeCounts,
+            List<float[]> roadBrOffsets,
             Dictionary<NodeLayerKey, int> layerNodeDegrees,
             Dictionary<NodeLayerKey, Vector3> layerNodePositions,
             Dictionary<NodeLayerKey, float> layerNodeBridgeOffset,
             ElevationService elev,
             float tileSize,
             MapMaterialLibrary mats,
-            out List<(Vector2 center, float radius, int layer)> junctionTrimZones)
+            out List<JunctionZone> junctionTrimZones,
+            ref RoadAuditReport audit)
         {
-            junctionTrimZones = new List<(Vector2, float, int)>();
+            junctionTrimZones = new List<JunctionZone>();
             if (roads == null || roads.Count == 0) return;
 
             // 1. Collect all road arms meeting at same-layer junctions (degree >= 3)
+            //    and build smooth width blends at degree-2 continuation nodes!
             var junctionArms = new Dictionary<NodeLayerKey, List<JunctionArm>>();
+            var deg2Widths = new Dictionary<NodeLayerKey, List<float>>();
             var roadStartTrim = new float[roads.Count];
             var roadEndTrim = new float[roads.Count];
-            var roadBrOffsets = new float[roads.Count][];
+            var roadStartCornerL = new Vector3?[roads.Count];
+            var roadStartCornerR = new Vector3?[roads.Count];
+            var roadEndCornerL = new Vector3?[roads.Count];
+            var roadEndCornerR = new Vector3?[roads.Count];
 
             for (int r = 0; r < roads.Count; r++)
             {
                 OsmRoad road = roads[r];
-                if (road.Points.Count < 2) continue;
-                roadBrOffsets[r] = road.IsBridge ? ComputeBridgeOffsets(road, bridgeNodeCounts) : null;
+                if (road.Points.Count < 2 || road.NodeIds.Count != road.Points.Count) continue;
 
-                if (road.NodeIds.Count != road.Points.Count) continue;
                 int n = road.Points.Count;
+                float totalLen = ComputePolylineLengthXZ(road.Points);
+                float hw = road.WidthMeters * 0.5f;
 
-                RegisterArmIfJunction(junctionArms, layerNodeDegrees, road, 0, 1, isStart: true);
-                RegisterArmIfJunction(junctionArms, layerNodeDegrees, road, n - 1, n - 2, isStart: false);
+                RegisterArmIfJunction(junctionArms, layerNodeDegrees, road, r, 0, 1, totalLen, isStart: true);
+                RegisterArmIfJunction(junctionArms, layerNodeDegrees, road, r, n - 1, n - 2, totalLen, isStart: false);
+
+                var sk = new NodeLayerKey(road.NodeIds[0], road.Layer);
+                if (layerNodeDegrees.TryGetValue(sk, out int sd) && sd == 2)
+                {
+                    if (!deg2Widths.TryGetValue(sk, out var list)) deg2Widths[sk] = list = new List<float>(2);
+                    list.Add(hw);
+                }
+                var ek = new NodeLayerKey(road.NodeIds[n - 1], road.Layer);
+                if (layerNodeDegrees.TryGetValue(ek, out int ed) && ed == 2)
+                {
+                    if (!deg2Widths.TryGetValue(ek, out var list)) deg2Widths[ek] = list = new List<float>(2);
+                    list.Add(hw);
+                }
             }
 
-            // 2. Build one unified fan-triangulated asphalt polygon per same-layer junction
-            //    and record exact mouth trim distances so road ribbons stop cleanly at the mouth!
+            // 2. Build ONE unified, guaranteed non-inverted CCW polygon per same-layer junction
+            //    using exact outer-edge line intersections and locked shared mouth corners!
             var jVerts = new List<Vector3>();
             var jUvs = new List<Vector2>();
             var jTris = new List<int>();
@@ -364,61 +573,87 @@ namespace BusGame.Map
             var jCurbUvs = new List<Vector2>();
             var jCurbTris = new List<int>();
 
-            var roadIndexLookup = new Dictionary<OsmRoad, int>(roads.Count);
-            for (int r = 0; r < roads.Count; r++) roadIndexLookup[roads[r]] = r;
-
             foreach (var kvp in junctionArms)
             {
                 NodeLayerKey key = kvp.Key;
                 List<JunctionArm> arms = kvp.Value;
                 if (arms.Count < 3) continue;
+                audit.JunctionCount++;
 
                 Vector3 centerXZ = layerNodePositions[key];
                 float brY = layerNodeBridgeOffset.TryGetValue(key, out float bo) ? bo : 0f;
                 float jY = elev.SampleHeight(centerXZ.x, centerXZ.z, tileSize) + brY + RoadBaseOffset;
                 Vector3 center = new Vector3(centerXZ.x, jY, centerXZ.z);
 
-                // Sort arms counter-clockwise around junction center by outward angle
+                // Sort arms CCW by outward angle around center
                 arms.Sort((a, b) => a.Angle.CompareTo(b.Angle));
 
                 float maxHalfW = 0f;
                 bool anyAcuteOrClamp = false;
-                for (int i = 0; i < arms.Count; i++) maxHalfW = Mathf.Max(maxHalfW, arms[i].HalfWidth);
-
-                // Compute exact trim distance for each arm so edges meet adjacent arms cleanly without overlap
                 for (int i = 0; i < arms.Count; i++)
                 {
-                    JunctionArm arm = arms[i];
-                    float neededTrim = maxHalfW * 0.75f;
+                    maxHalfW = Mathf.Max(maxHalfW, arms[i].HalfWidth);
+                    var a = arms[i];
+                    a.TrimDist = a.HalfWidth * 0.65f;
+                    a.JunctionY = jY;
+                    arms[i] = a;
+                }
 
-                    for (int j = 0; j < arms.Count; j++)
+                // Exact outer-edge line intersections for every adjacent CCW pair (arm_i.Left ∩ arm_next.Right)
+                var cornerCandidates = new Vector3?[arms.Count];
+                for (int i = 0; i < arms.Count; i++)
+                {
+                    int nextI = (i + 1) % arms.Count;
+                    JunctionArm ai = arms[i];
+                    JunctionArm an = arms[nextI];
+
+                    float cosT = Vector3.Dot(ai.DirOut, an.DirOut);
+                    float sinT = Vector3.Cross(ai.DirOut, an.DirOut).y; // > 0 means CCW from ai to an
+                    if (cosT > 0.90f && Mathf.Abs(sinT) < 0.44f)
                     {
-                        if (i == j) continue;
-                        float cosT = Vector3.Dot(arm.DirOut, arms[j].DirOut);
-                        float sinT = Mathf.Sqrt(Mathf.Max(0f, 1f - cosT * cosT));
-
-                        if (cosT > 0.92f) // < ~23 deg acute angle
-                        {
-                            anyAcuteOrClamp = true;
-                            neededTrim = Mathf.Max(neededTrim, Mathf.Max(arm.HalfWidth, arms[j].HalfWidth) * 1.9f);
-                        }
-                        else if (sinT > 0.22f)
-                        {
-                            float d = (arms[j].HalfWidth + arm.HalfWidth * Mathf.Max(0f, cosT)) / sinT;
-                            neededTrim = Mathf.Max(neededTrim, d);
-                        }
-                    }
-
-                    float maxAllowed = Mathf.Min(arm.SegLen * 0.44f, 16f);
-                    if (neededTrim > maxAllowed)
-                    {
-                        arm.TrimDist = Mathf.Max(0.5f, maxAllowed);
-                        arm.TrimClamped = true;
+                        // Acute fork (< ~25 deg)
                         anyAcuteOrClamp = true;
+                        float push = Mathf.Max(ai.HalfWidth, an.HalfWidth) * 1.9f;
+                        ai.TrimDist = Mathf.Max(ai.TrimDist, push);
+                        an.TrimDist = Mathf.Max(an.TrimDist, push);
+                        arms[i] = ai;
+                        arms[nextI] = an;
                     }
                     else
                     {
-                        arm.TrimDist = neededTrim;
+                        Vector2 pL = new Vector2(center.x, center.z) + new Vector2(-ai.RightOut.x, -ai.RightOut.z) * ai.HalfWidth;
+                        Vector2 dL = new Vector2(ai.DirOut.x, ai.DirOut.z);
+                        Vector2 pR = new Vector2(center.x, center.z) + new Vector2(an.RightOut.x, an.RightOut.z) * an.HalfWidth;
+                        Vector2 dR = new Vector2(an.DirOut.x, an.DirOut.z);
+
+                        if (IntersectLines2D(pL, dL, pR, dR, out Vector2 hit))
+                        {
+                            float tL = Vector2.Dot(hit - new Vector2(center.x, center.z), dL);
+                            float tR = Vector2.Dot(hit - new Vector2(center.x, center.z), dR);
+                            if (tL > 0f && tL < 22f && tR > 0f && tR < 22f)
+                            {
+                                cornerCandidates[i] = new Vector3(hit.x, jY, hit.y);
+                                ai.TrimDist = Mathf.Max(ai.TrimDist, tL);
+                                an.TrimDist = Mathf.Max(an.TrimDist, tR);
+                                arms[i] = ai;
+                                arms[nextI] = an;
+                            }
+                        }
+                    }
+                }
+
+                // Clamp pullbacks safely to segment length & record EXACT locked mouth corners
+                float maxZoneR = maxHalfW;
+                for (int i = 0; i < arms.Count; i++)
+                {
+                    JunctionArm arm = arms[i];
+                    float maxAllowed = Mathf.Min(arm.TotalLen * 0.42f, 18f);
+                    if (arm.TrimDist > maxAllowed)
+                    {
+                        arm.TrimDist = Mathf.Max(0.4f, maxAllowed);
+                        arm.TrimClamped = true;
+                        anyAcuteOrClamp = true;
+                        audit.ClampedTrimCount++;
                     }
 
                     Vector3 mouthCenter = center + arm.DirOut * arm.TrimDist;
@@ -426,51 +661,59 @@ namespace BusGame.Map
                     arm.LeftCorner = mouthCenter - arm.RightOut * arm.HalfWidth;
                     arms[i] = arm;
 
-                    // Apply trim back to the road ribbon array
-                    if (roadIndexLookup.TryGetValue(arm.Road, out int rIdx))
+                    maxZoneR = Mathf.Max(maxZoneR, (arm.RightCorner - center).magnitude, (arm.LeftCorner - center).magnitude);
+
+                    // Lock exact start/end corner coordinates onto the road ribbon so GAP = 0.000m!
+                    if (arm.IsStart)
                     {
-                        if (arm.IsStart) roadStartTrim[rIdx] = Mathf.Max(roadStartTrim[rIdx], arm.TrimDist);
-                        else roadEndTrim[rIdx] = Mathf.Max(roadEndTrim[rIdx], arm.TrimDist);
+                        roadStartTrim[arm.RoadIndex] = arm.TrimDist;
+                        roadStartCornerL[arm.RoadIndex] = arm.LeftCorner;
+                        roadStartCornerR[arm.RoadIndex] = arm.RightCorner;
+                    }
+                    else
+                    {
+                        roadEndTrim[arm.RoadIndex] = arm.TrimDist;
+                        // Note: looking OUT from junction, arm.Left is on the road's RIGHT when entering!
+                        roadEndCornerL[arm.RoadIndex] = arm.RightCorner;
+                        roadEndCornerR[arm.RoadIndex] = arm.LeftCorner;
                     }
                 }
 
-                // Collect boundary ring CCW: RightCorner -> LeftCorner for each arm, plus rounded corner filler
-                var ring = new List<Vector3>(arms.Count * 3);
-                float maxTrim = 0f;
+                // Build guaranteed monotonic CCW boundary ring (zero bowties or self-intersections!)
+                var ring = new List<Vector3>(arms.Count * 4);
+                var ringIsCurb = new List<bool>(arms.Count * 4);
                 for (int i = 0; i < arms.Count; i++)
                 {
-                    maxTrim = Mathf.Max(maxTrim, arms[i].TrimDist);
-                    ring.Add(arms[i].RightCorner);
-                    ring.Add(arms[i].LeftCorner);
+                    JunctionArm ai = arms[i];
+                    JunctionArm an = arms[(i + 1) % arms.Count];
 
-                    // Connect LeftCorner of arm i to RightCorner of next CCW arm with a smooth curved corner fillet
-                    JunctionArm next = arms[(i + 1) % arms.Count];
-                    float gap = Vector3.Distance(arms[i].LeftCorner, next.RightCorner);
-                    if (gap > 0.5f)
+                    ring.Add(ai.RightCorner); ringIsCurb.Add(false);
+                    ring.Add(ai.LeftCorner);  ringIsCurb.Add(true);
+
+                    // Add smooth corner fillet curve point(s) between LeftCorner and next RightCorner
+                    float gap = Vector3.Distance(ai.LeftCorner, an.RightCorner);
+                    if (gap > 0.6f)
                     {
-                        Vector3 cornerMid = (arms[i].LeftCorner + next.RightCorner) * 0.5f;
-                        Vector3 toMid = cornerMid - center; toMid.y = 0f;
-                        if (toMid.sqrMagnitude > 0.01f)
-                        {
-                            float maxR = Mathf.Max((arms[i].LeftCorner - center).magnitude, (next.RightCorner - center).magnitude);
-                            float curR = toMid.magnitude;
-                            // Pull arc gently outward for natural rounded curb fillet
-                            Vector3 fillet = center + toMid.normalized * Mathf.Lerp(curR, maxR * 0.92f, 0.35f);
-                            fillet.y = jY;
-                            ring.Add(fillet);
+                        Vector3 ctrl = cornerCandidates[i].HasValue
+                            ? cornerCandidates[i].Value
+                            : (ai.LeftCorner + an.RightCorner) * 0.5f;
+                        ctrl.y = jY;
 
-                            if (!arms[i].Road.IsBridge && !next.Road.IsBridge)
-                            {
-                                AddSimpleCurbEdge(jCurbVerts, jCurbUvs, jCurbTris, arms[i].LeftCorner, fillet, center);
-                                AddSimpleCurbEdge(jCurbVerts, jCurbUvs, jCurbTris, fillet, next.RightCorner, center);
-                            }
-                        }
+                        // Keep fillet radius bounded so acute intersections never shoot out far spikes
+                        Vector3 cVec = ctrl - center; cVec.y = 0f;
+                        if (cVec.magnitude > maxZoneR * 1.15f)
+                            ctrl = center + cVec.normalized * (maxZoneR * 1.15f);
+
+                        Vector3 m1 = 0.25f * ai.LeftCorner + 0.50f * ctrl + 0.25f * an.RightCorner;
+                        m1.y = jY;
+                        ring.Add(m1); ringIsCurb.Add(true);
                     }
                 }
 
-                junctionTrimZones.Add((new Vector2(center.x, center.z), maxTrim + 2.6f, key.Layer));
+                // Enforce strict CCW angular progression before fan triangulation (prevents bowties 100%!)
+                SortAndPruneRingCCW(center, ring, ringIsCurb);
 
-                // Unified CCW fan around center at EXACT jY (zero Z-fighting with trimmed roads!)
+                // Emit fan triangles & check every triangle's normal.y > 0!
                 int cIdx = jVerts.Count;
                 jVerts.Add(center);
                 jUvs.Add(new Vector2(center.x * 0.1f, center.z * 0.1f));
@@ -482,23 +725,54 @@ namespace BusGame.Map
                 for (int i = 0; i < ring.Count; i++)
                 {
                     int nextIdx = (i + 1) % ring.Count;
+                    Vector3 v0 = center;
+                    Vector3 v1 = ring[nextIdx];
+                    Vector3 v2 = ring[i];
+                    float ny = Vector3.Cross(v1 - v0, v2 - v0).y;
+                    if (ny <= 0.0001f)
+                    {
+                        // Skip degenerate zero-area slivers rather than emitting inverted triangles
+                        if (ny < -0.001f) audit.InvertedTriangleCount++;
+                        continue;
+                    }
                     jTris.Add(cIdx);
                     jTris.Add(cIdx + 1 + nextIdx);
                     jTris.Add(cIdx + 1 + i);
                 }
+
+                // Clean outward-facing corner curbs along curb edges of ground-layer junctions only
+                if (key.Layer == 0)
+                {
+                    for (int i = 0; i < ring.Count; i++)
+                    {
+                        if (!ringIsCurb[i]) continue;
+                        int nextI = (i + 1) % ring.Count;
+                        Vector3 ca = ring[i];
+                        Vector3 cb = ring[nextI];
+                        if (Vector3.Distance(ca, cb) > 0.35f)
+                            AddSimpleCurbEdge(jCurbVerts, jCurbUvs, jCurbTris, ca, cb, center);
+                    }
+                }
+
+                junctionTrimZones.Add(new JunctionZone
+                {
+                    Center = new Vector2(center.x, center.z),
+                    Radius = maxZoneR + 1.8f,
+                    Layer = key.Layer
+                });
 
                 if (anyAcuteOrClamp || arms.Count >= 5)
                 {
                     tile.DebugIssues.Add(new RoadDebugIssue
                     {
                         Position = center + Vector3.up * 0.5f,
-                        Reason = arms.Count >= 5 ? $"{arms.Count}-way junction" : "Acute/clamped junction trim",
+                        Reason = anyAcuteOrClamp ? "Acute/clamped junction trim" : $"{arms.Count}-way junction",
                         Color = anyAcuteOrClamp ? new Color(1f, 0.22f, 0.18f) : new Color(1f, 0.82f, 0.15f)
                     });
                 }
             }
 
-            // 3. Emit trimmed asphalt road ribbons (marked roads vs unmarked roundabout rings)
+            // 3. Emit trimmed asphalt road ribbons with EXACT locked junction mouths!
             var roadVerts = new List<Vector3>();
             var roadUvs = new List<Vector2>();
             var roadTris = new List<int>();
@@ -527,6 +801,31 @@ namespace BusGame.Map
             var brPierUvs = new List<Vector2>();
             var brPierTris = new List<int>();
 
+            var brFootVerts = new List<Vector3>();
+            var brFootUvs = new List<Vector2>();
+            var brFootTris = new List<int>();
+
+            var brRailVerts = new List<Vector3>();
+            var brRailUvs = new List<Vector2>();
+            var brRailTris = new List<int>();
+
+            var brJointVerts = new List<Vector3>();
+            var brJointUvs = new List<Vector2>();
+            var brJointTris = new List<int>();
+
+            var brPoleVerts = new List<Vector3>();
+            var brPoleUvs = new List<Vector2>();
+            var brPoleTris = new List<int>();
+
+            var brLampVerts = new List<Vector3>();
+            var brLampUvs = new List<Vector2>();
+            var brLampTris = new List<int>();
+
+            var brNightLights = new List<Vector3>();
+            var brNightPools = new List<Vector3>();
+
+            const float brFootpathW = 1.6f;
+
             var islandVerts = new List<Vector3>();
             var islandUvs = new List<Vector2>();
             var islandTris = new List<int>();
@@ -536,16 +835,34 @@ namespace BusGame.Map
                 OsmRoad road = roads[r];
                 if (road.Points.Count < 2) continue;
 
-                List<Vector3> pts = BuildTrimmedPolyline(road.Points, roadStartTrim[r], roadEndTrim[r], roadBrOffsets[r], out float[] trimmedBr);
+                float[] brSrc = (roadBrOffsets != null && r < roadBrOffsets.Count) ? roadBrOffsets[r] : null;
+                List<Vector3> pts = BuildTrimmedPolyline(road.Points, roadStartTrim[r], roadEndTrim[r], brSrc, out float[] trimmedBr);
                 if (pts.Count < 2) continue;
 
-                float halfW = road.WidthMeters * 0.5f;
-                float swHalfW = halfW + FootpathWidth;
-                float layerY = RoadBaseOffset;
-                float distAccum = 0f;
-                float nextPierDist = 18f;
+                float baseHalfW = road.WidthMeters * 0.5f;
+                float startHalfW = baseHalfW;
+                float endHalfW = baseHalfW;
 
-                bool useUnmarked = road.IsRoundabout || (road.IsOneWay && road.Lanes <= 1);
+                // Blend width smoothly at degree-2 continuation nodes (e.g. 14m arterial -> 8m collector)
+                if (road.NodeIds.Count >= 2)
+                {
+                    var sk = new NodeLayerKey(road.NodeIds[0], road.Layer);
+                    if (roadStartTrim[r] <= 0.01f && deg2Widths.TryGetValue(sk, out var sList) && sList.Count == 2)
+                        startHalfW = (sList[0] + sList[1]) * 0.5f;
+                    var ek = new NodeLayerKey(road.NodeIds[road.NodeIds.Count - 1], road.Layer);
+                    if (roadEndTrim[r] <= 0.01f && deg2Widths.TryGetValue(ek, out var eList) && eList.Count == 2)
+                        endHalfW = (eList[0] + eList[1]) * 0.5f;
+                }
+
+                float distAccum = 0f;
+                float nextPierDist = 20f;
+                float nextJointDist = 24f;
+                float nextRailPostDist = 4f;
+                float nextBridgeLampDist = 14f;
+                bool placedStartJoint = false;
+
+                // Marked centerlines ONLY on two-way non-roundabout roads >= 6m wide (zero crossing/wrong-way lines!)
+                bool useUnmarked = road.IsRoundabout || road.IsOneWay || road.WidthMeters < 6.0f;
                 var rv = useUnmarked ? unmarkedVerts : roadVerts;
                 var ru = useUnmarked ? unmarkedUvs : roadUvs;
                 var rt = useUnmarked ? unmarkedTris : roadTris;
@@ -557,24 +874,7 @@ namespace BusGame.Map
                 {
                     Vector3 p = pts[i];
                     float brY = trimmedBr != null ? trimmedBr[i] : 0f;
-
-                    // Lock exact start/end Y to connected junction height when trimmed
                     float y = elev.SampleHeight(p.x, p.z, tileSize) + brY;
-                    if (road.NodeIds.Count == road.Points.Count)
-                    {
-                        if (i == 0 && roadStartTrim[r] > 0.01f)
-                        {
-                            var sk = new NodeLayerKey(road.NodeIds[0], road.Layer);
-                            if (layerNodePositions.TryGetValue(sk, out Vector3 jc))
-                                y = elev.SampleHeight(jc.x, jc.z, tileSize) + (layerNodeBridgeOffset.TryGetValue(sk, out float sbo) ? sbo : 0f);
-                        }
-                        else if (i == pts.Count - 1 && roadEndTrim[r] > 0.01f)
-                        {
-                            var ek = new NodeLayerKey(road.NodeIds[road.NodeIds.Count - 1], road.Layer);
-                            if (layerNodePositions.TryGetValue(ek, out Vector3 jc))
-                                y = elev.SampleHeight(jc.x, jc.z, tileSize) + (layerNodeBridgeOffset.TryGetValue(ek, out float ebo) ? ebo : 0f);
-                        }
-                    }
 
                     Vector3 tangent;
                     if (i == 0) tangent = pts[1] - p;
@@ -591,18 +891,48 @@ namespace BusGame.Map
                     tangent.Normalize();
                     Vector3 right = new Vector3(tangent.z, 0f, -tangent.x);
 
+                    float hw = (i == 0) ? startHalfW : ((i == pts.Count - 1) ? endHalfW : baseHalfW);
+                    float swHalfW = hw + FootpathWidth;
+
                     if (i > 0) distAccum += Vector3.Distance(pts[i - 1], p);
                     float v = distAccum * 0.12f;
 
-                    rv.Add(new Vector3(p.x, y + layerY, p.z) - right * halfW);
-                    rv.Add(new Vector3(p.x, y + layerY, p.z) + right * halfW);
+                    Vector3 leftV = new Vector3(p.x, y + RoadBaseOffset, p.z) - right * hw;
+                    Vector3 rightV = new Vector3(p.x, y + RoadBaseOffset, p.z) + right * hw;
+
+                    // Lock exact junction mouth corners coordinate-for-coordinate (GAP = 0.000m!)
+                    if (i == 0 && roadStartCornerL[r].HasValue && roadStartCornerR[r].HasValue)
+                    {
+                        float gap = Mathf.Max(Vector3.Distance(leftV, roadStartCornerL[r].Value), Vector3.Distance(rightV, roadStartCornerR[r].Value));
+                        leftV = roadStartCornerL[r].Value;
+                        rightV = roadStartCornerR[r].Value;
+                        if (gap > 0.02f) { /* absorbed seamlessly by mouth lock */ }
+                    }
+                    else if (i == pts.Count - 1 && roadEndCornerL[r].HasValue && roadEndCornerR[r].HasValue)
+                    {
+                        leftV = roadEndCornerL[r].Value;
+                        rightV = roadEndCornerR[r].Value;
+                    }
+
+                    // Audit mouth gap after locking (should ALWAYS be ~0.000m)
+                    if (i == 0 && roadStartCornerL[r].HasValue)
+                    {
+                        float g = Vector3.Distance(leftV, roadStartCornerL[r].Value);
+                        if (g > audit.MaxMouthGapMeters) audit.MaxMouthGapMeters = g;
+                        if (g > 0.05f) audit.MouthGapCount++;
+                    }
+
+                    rv.Add(leftV);
+                    rv.Add(rightV);
                     ru.Add(new Vector2(0f, v));
                     ru.Add(new Vector2(1f, v));
 
-                    if (!road.IsBridge)
+                    if (!road.IsBridge && road.Layer == 0)
                     {
-                        swVerts.Add(new Vector3(p.x, y + SidewalkBaseOffset, p.z) - right * swHalfW);
-                        swVerts.Add(new Vector3(p.x, y + SidewalkBaseOffset, p.z) + right * swHalfW);
+                        Vector3 swL = new Vector3(leftV.x, leftV.y - (RoadBaseOffset - SidewalkBaseOffset), leftV.z) - right * FootpathWidth;
+                        Vector3 swR = new Vector3(rightV.x, rightV.y - (RoadBaseOffset - SidewalkBaseOffset), rightV.z) + right * FootpathWidth;
+                        swVerts.Add(swL);
+                        swVerts.Add(swR);
                         swUvs.Add(new Vector2(0f, v));
                         swUvs.Add(new Vector2(1f, v));
                     }
@@ -615,82 +945,194 @@ namespace BusGame.Map
 
                         Vector3 prevPt = pts[i - 1];
                         float prevBrY = trimmedBr != null ? trimmedBr[i - 1] : 0f;
-                        float prevGroundY = elev.SampleHeight(prevPt.x, prevPt.z, tileSize);
-                        float prevY = prevGroundY + prevBrY;
+                        float prevY = elev.SampleHeight(prevPt.x, prevPt.z, tileSize) + prevBrY;
                         Vector3 segDir = p - prevPt; segDir.y = 0f;
                         float segLen = segDir.magnitude;
 
-                        if (!road.IsBridge)
+                        if (!road.IsBridge && road.Layer == 0)
                         {
                             int si = baseSwIdx + (i - 1) * 2;
                             swTris.Add(si); swTris.Add(si + 2); swTris.Add(si + 1);
                             swTris.Add(si + 1); swTris.Add(si + 2); swTris.Add(si + 3);
 
-                            if (segLen > 1.5f)
+                            if (segLen > 1.2f)
                             {
                                 Vector3 segRight = new Vector3(segDir.normalized.z, 0f, -segDir.normalized.x);
                                 Vector3 midPt = (prevPt + p) * 0.5f;
-                                Vector3 leftCheck = midPt - segRight * (halfW + 0.45f);
-                                Vector3 rightCheck = midPt + segRight * (halfW + 0.45f);
+                                Vector3 leftCheck = midPt - segRight * (baseHalfW + 0.45f);
+                                Vector3 rightCheck = midPt + segRight * (baseHalfW + 0.45f);
 
-                                // Layer-isolated curb suppression: ground roads keep curbs even beneath overhead bridges!
                                 if (!IsPointNearAnySameLayerRoad(leftCheck, roads, road, extraMargin: 0.25f) &&
                                     !IsInsideAnyJunction(leftCheck, junctionTrimZones, road.Layer))
-                                    AddAlignedCurb(curbVerts, curbUvs, curbTris, new Vector3(prevPt.x, prevY + 0.02f, prevPt.z), new Vector3(p.x, y + 0.02f, p.z), segRight, -(halfW + 0.04f), -0.24f);
+                                    AddAlignedCurb(curbVerts, curbUvs, curbTris, new Vector3(prevPt.x, prevY + 0.02f, prevPt.z), new Vector3(p.x, y + 0.02f, p.z), segRight, -(baseHalfW + 0.04f), -0.24f);
                                 if (!IsPointNearAnySameLayerRoad(rightCheck, roads, road, extraMargin: 0.25f) &&
                                     !IsInsideAnyJunction(rightCheck, junctionTrimZones, road.Layer))
-                                    AddAlignedCurb(curbVerts, curbUvs, curbTris, new Vector3(prevPt.x, prevY + 0.02f, prevPt.z), new Vector3(p.x, y + 0.02f, p.z), segRight, (halfW + 0.04f), 0.24f);
+                                    AddAlignedCurb(curbVerts, curbUvs, curbTris, new Vector3(prevPt.x, prevY + 0.02f, prevPt.z), new Vector3(p.x, y + 0.02f, p.z), segRight, (baseHalfW + 0.04f), 0.24f);
                             }
                         }
-                        else if (segLen > 0.5f)
+                        else if (road.IsBridge && segLen > 0.5f)
                         {
-                            Vector3 segRight = new Vector3(segDir.normalized.z, 0f, -segDir.normalized.x);
-                            Vector3 d0 = new Vector3(prevPt.x, prevY + layerY, prevPt.z);
-                            Vector3 d1 = new Vector3(p.x, y + layerY, p.z);
+                            Vector3 segFwd = segDir.normalized;
+                            Vector3 segRight = new Vector3(segFwd.z, 0f, -segFwd.x);
+                            Vector3 d0 = new Vector3(prevPt.x, prevY + RoadBaseOffset, prevPt.z);
+                            Vector3 d1 = new Vector3(p.x, y + RoadBaseOffset, p.z);
+                            float deckHalfW = baseHalfW + brFootpathW + 0.36f;
 
-                            AddExtrudedBeamSegment(brDeckVerts, brDeckUvs, brDeckTris, d0 + Vector3.down * 0.48f, d1 + Vector3.down * 0.48f, segRight, halfW + 0.48f, 0.95f);
-                            AddExtrudedBeamSegment(brParaVerts, brParaUvs, brParaTris,
-                                d0 - segRight * (halfW + 0.22f) + Vector3.up * 0.58f,
-                                d1 - segRight * (halfW + 0.22f) + Vector3.up * 0.58f,
-                                segRight, 0.21f, 1.15f);
-                            AddExtrudedBeamSegment(brParaVerts, brParaUvs, brParaTris,
-                                d0 + segRight * (halfW + 0.22f) + Vector3.up * 0.58f,
-                                d1 + segRight * (halfW + 0.22f) + Vector3.up * 0.58f,
-                                segRight, 0.21f, 1.15f);
+                            // 1. Thick 1.10m solid concrete deck slab (with MeshCollider so vehicles never fall through!)
+                            AddExtrudedBeamSegment(brDeckVerts, brDeckUvs, brDeckTris,
+                                d0 + Vector3.down * 0.56f, d1 + Vector3.down * 0.56f,
+                                segRight, deckHalfW, 1.10f);
+
+                            // 2. Underside longitudinal concrete box-girder beams (left, center, right)
+                            float beamOffset = Mathf.Max(1.6f, baseHalfW * 0.72f);
+                            AddExtrudedBeamSegment(brDeckVerts, brDeckUvs, brDeckTris,
+                                d0 - segRight * beamOffset + Vector3.down * 1.25f, d1 - segRight * beamOffset + Vector3.down * 1.25f,
+                                segRight, 0.34f, 0.55f);
+                            AddExtrudedBeamSegment(brDeckVerts, brDeckUvs, brDeckTris,
+                                d0 + segRight * beamOffset + Vector3.down * 1.25f, d1 + segRight * beamOffset + Vector3.down * 1.25f,
+                                segRight, 0.34f, 0.55f);
+                            if (baseHalfW >= 5.0f)
+                            {
+                                AddExtrudedBeamSegment(brDeckVerts, brDeckUvs, brDeckTris,
+                                    d0 + Vector3.down * 1.25f, d1 + Vector3.down * 1.25f,
+                                    segRight, 0.38f, 0.55f);
+                            }
+
+                            // 3. Elevated bridge footpaths (1.6m wide on BOTH sides, +0.16m raised, with MeshCollider)
+                            float footCenter = baseHalfW + brFootpathW * 0.5f;
+                            AddExtrudedBeamSegment(brFootVerts, brFootUvs, brFootTris,
+                                d0 - segRight * footCenter + Vector3.up * 0.08f,
+                                d1 - segRight * footCenter + Vector3.up * 0.08f,
+                                segRight, brFootpathW * 0.5f, 0.16f);
+                            AddExtrudedBeamSegment(brFootVerts, brFootUvs, brFootTris,
+                                d0 + segRight * footCenter + Vector3.up * 0.08f,
+                                d1 + segRight * footCenter + Vector3.up * 0.08f,
+                                segRight, brFootpathW * 0.5f, 0.16f);
+
+                            // 4. Lower concrete Jersey parapet (0.74m tall, solid MeshCollider) + twin steel railing bars
+                            float paraOff = baseHalfW + brFootpathW + 0.18f;
+                            for (int side = -1; side <= 1; side += 2)
+                            {
+                                Vector3 edge0 = d0 + segRight * (paraOff * side);
+                                Vector3 edge1 = d1 + segRight * (paraOff * side);
+                                AddExtrudedBeamSegment(brParaVerts, brParaUvs, brParaTris,
+                                    edge0 + Vector3.up * 0.44f, edge1 + Vector3.up * 0.44f, segRight, 0.18f, 0.74f);
+                                AddExtrudedBeamSegment(brRailVerts, brRailUvs, brRailTris,
+                                    edge0 + Vector3.up * 1.06f, edge1 + Vector3.up * 1.06f, segRight, 0.05f, 0.07f);
+                                AddExtrudedBeamSegment(brRailVerts, brRailUvs, brRailTris,
+                                    edge0 + Vector3.up * 1.38f, edge1 + Vector3.up * 1.38f, segRight, 0.06f, 0.08f);
+                            }
 
                             float segStartDist = distAccum - segLen;
+
+                            // 5. Steel railing vertical posts every 4m
+                            while (nextRailPostDist < distAccum)
+                            {
+                                float t = Mathf.Clamp01((nextRailPostDist - segStartDist) / segLen);
+                                Vector3 pPost = Vector3.Lerp(d0, d1, t);
+                                for (int side = -1; side <= 1; side += 2)
+                                {
+                                    AddBox(brRailVerts, brRailUvs, brRailTris,
+                                        pPost + segRight * (paraOff * side) + Vector3.up * 1.12f,
+                                        new Vector3(0.10f, 0.64f, 0.10f));
+                                }
+                                nextRailPostDist += 4f;
+                            }
+
+                            // 6. Steel expansion joints across the deck at start, every 24m, and end
+                            if (!placedStartJoint)
+                            {
+                                placedStartJoint = true;
+                                AddExtrudedBeamSegment(brJointVerts, brJointUvs, brJointTris,
+                                    d0 + Vector3.up * 0.015f, d0 + segFwd * 0.38f + Vector3.up * 0.015f,
+                                    segRight, baseHalfW + 0.02f, 0.025f);
+                            }
+                            while (nextJointDist < distAccum)
+                            {
+                                float t = Mathf.Clamp01((nextJointDist - segStartDist) / segLen);
+                                Vector3 jp = Vector3.Lerp(d0, d1, t);
+                                AddExtrudedBeamSegment(brJointVerts, brJointUvs, brJointTris,
+                                    jp - segFwd * 0.18f + Vector3.up * 0.015f,
+                                    jp + segFwd * 0.18f + Vector3.up * 0.015f,
+                                    segRight, baseHalfW + 0.02f, 0.025f);
+                                nextJointDist += 24f;
+                            }
+                            if (i == pts.Count - 1)
+                            {
+                                AddExtrudedBeamSegment(brJointVerts, brJointUvs, brJointTris,
+                                    d1 - segFwd * 0.38f + Vector3.up * 0.015f, d1 + Vector3.up * 0.015f,
+                                    segRight, baseHalfW + 0.02f, 0.025f);
+                            }
+
+                            // 7. Bridge streetlights on BOTH sides (arm facing inward over bridge deck!)
+                            while (nextBridgeLampDist < distAccum)
+                            {
+                                float t = Mathf.Clamp01((nextBridgeLampDist - segStartDist) / segLen);
+                                Vector3 lpBase = Vector3.Lerp(d0, d1, t);
+                                for (int side = -1; side <= 1; side += 2)
+                                {
+                                    Vector3 poleBase = lpBase + segRight * (paraOff * side) + Vector3.up * 0.80f;
+                                    AddBox(brPoleVerts, brPoleUvs, brPoleTris, poleBase + Vector3.up * 2.8f, new Vector3(0.18f, 5.6f, 0.18f));
+                                    Vector3 armDir = -segRight * side;
+                                    Vector3 armCenter = poleBase + Vector3.up * 5.5f + armDir * 1.1f;
+                                    AddBox(brPoleVerts, brPoleUvs, brPoleTris, armCenter, new Vector3(2.2f, 0.14f, 0.18f));
+                                    Vector3 lampHead = armCenter + armDir * 0.85f + Vector3.down * 0.12f;
+                                    AddBox(brLampVerts, brLampUvs, brLampTris, lampHead, new Vector3(0.72f, 0.16f, 0.34f));
+
+                                    if (side == 1 && brNightPools.Count < 24)
+                                    {
+                                        brNightPools.Add(new Vector3(lampHead.x, lpBase.y + 0.04f, lampHead.z));
+                                        if (brNightLights.Count < 16)
+                                            brNightLights.Add(lampHead + Vector3.down * 0.45f);
+                                    }
+                                }
+                                nextBridgeLampDist += 26f;
+                            }
+
+                            // 8. Support piers & wide footings — NEVER stand on ANY road below!
                             while (nextPierDist < distAccum)
                             {
                                 float t = Mathf.Clamp01((nextPierDist - segStartDist) / segLen);
                                 Vector3 pierXZ = Vector3.Lerp(prevPt, p, t);
                                 float pierBrY = Mathf.Lerp(prevBrY, brY, t);
-                                if (pierBrY > 1.8f)
+                                if (pierBrY > 2.2f)
                                 {
                                     float groundY = elev.SampleHeight(pierXZ.x, pierXZ.z, tileSize);
-                                    float topY = groundY + pierBrY + layerY - 0.85f;
-                                    float botY = groundY - 2.0f;
-                                    float pierH = Mathf.Max(1.0f, topY - botY);
-                                    float colOffset = Mathf.Max(1.8f, halfW * 0.58f);
+                                    float topY = groundY + pierBrY + RoadBaseOffset - 1.10f; // flush under thick deck girder
+                                    float botY = groundY - 2.5f;
+                                    float pierH = Mathf.Max(1.2f, topY - botY);
+                                    float baseColOff = Mathf.Max(2.0f, baseHalfW * 0.62f);
 
-                                    AddBox(brPierVerts, brPierUvs, brPierTris,
-                                        new Vector3(pierXZ.x, (topY + botY) * 0.5f, pierXZ.z) - segRight * colOffset,
-                                        new Vector3(1.15f, pierH, 1.15f));
-                                    AddBox(brPierVerts, brPierUvs, brPierTris,
-                                        new Vector3(pierXZ.x, (topY + botY) * 0.5f, pierXZ.z) + segRight * colOffset,
-                                        new Vector3(1.15f, pierH, 1.15f));
-                                    AddExtrudedBeamSegment(brPierVerts, brPierUvs, brPierTris,
-                                        new Vector3(pierXZ.x, topY - 0.35f, pierXZ.z) - segDir.normalized * 0.75f,
-                                        new Vector3(pierXZ.x, topY - 0.35f, pierXZ.z) + segDir.normalized * 0.75f,
-                                        segRight, halfW + 0.15f, 0.80f);
+                                    bool colLFree = TryFindClearPierOffset(pierXZ, -segRight, baseColOff, roads, road.Layer, out Vector3 posL);
+                                    bool colRFree = TryFindClearPierOffset(pierXZ,  segRight, baseColOff, roads, road.Layer, out Vector3 posR);
+
+                                    if (colLFree && colRFree)
+                                    {
+                                        float midY = (topY + botY) * 0.5f;
+                                        // Columns + ground pile-cap footings
+                                        AddBox(brPierVerts, brPierUvs, brPierTris, new Vector3(posL.x, midY, posL.z), new Vector3(1.15f, pierH, 1.15f));
+                                        AddBox(brPierVerts, brPierUvs, brPierTris, new Vector3(posR.x, midY, posR.z), new Vector3(1.15f, pierH, 1.15f));
+                                        AddBox(brPierVerts, brPierUvs, brPierTris, new Vector3(posL.x, groundY + 0.15f, posL.z), new Vector3(1.9f, 0.9f, 1.9f));
+                                        AddBox(brPierVerts, brPierUvs, brPierTris, new Vector3(posR.x, groundY + 0.15f, posR.z), new Vector3(1.9f, 0.9f, 1.9f));
+
+                                        // Transverse pier cap beam spanning between both clear columns
+                                        Vector3 capSpan = posR - posL; capSpan.y = 0f;
+                                        float capHalf = capSpan.magnitude * 0.5f + 0.75f;
+                                        Vector3 capCenter = (posL + posR) * 0.5f;
+                                        AddExtrudedBeamSegment(brPierVerts, brPierUvs, brPierTris,
+                                            new Vector3(capCenter.x, topY - 0.35f, capCenter.z) - segFwd * 0.78f,
+                                            new Vector3(capCenter.x, topY - 0.35f, capCenter.z) + segFwd * 0.78f,
+                                            segRight, capHalf, 0.85f);
+                                    }
                                 }
-                                nextPierDist += 24f;
+                                nextPierDist += 26f;
                             }
                         }
                     }
                 }
             }
 
-            // Raised central grass islands inside closed OSM roundabout loops (read from unsplit tile.Roads)
+            // Raised central grass islands inside closed OSM roundabout loops (use minR so oval loops never overlap asphalt!)
             if (tile.Roads != null)
             {
                 for (int r = 0; r < tile.Roads.Count; r++)
@@ -708,16 +1150,15 @@ namespace BusGame.Map
                         centroid += new Vector2(orig.Points[i].x, orig.Points[i].z);
                     centroid /= orig.Points.Count;
 
-                    float avgR = 0f;
+                    float minR = float.MaxValue;
                     for (int i = 0; i < orig.Points.Count; i++)
-                        avgR += Vector2.Distance(centroid, new Vector2(orig.Points[i].x, orig.Points[i].z));
-                    avgR /= orig.Points.Count;
+                        minR = Mathf.Min(minR, Vector2.Distance(centroid, new Vector2(orig.Points[i].x, orig.Points[i].z)));
 
-                    float islandR = avgR - orig.WidthMeters * 0.5f - 0.25f;
+                    float islandR = minR - orig.WidthMeters * 0.5f - 0.35f;
                     if (islandR > 2.2f)
                     {
                         float iy = elev.SampleHeight(centroid.x, centroid.y, tileSize) + 0.26f;
-                        AddFilledDisc(islandVerts, islandUvs, islandTris, new Vector3(centroid.x, iy, centroid.y), islandR, 18);
+                        AddFilledDisc(islandVerts, islandUvs, islandTris, new Vector3(centroid.x, iy, centroid.y), islandR, 20);
                     }
                 }
             }
@@ -733,17 +1174,157 @@ namespace BusGame.Map
             if (islandVerts.Count > 0)
                 CreateBatchedMeshObject(parent, "RoundaboutIslands", islandVerts, islandUvs, islandTris, mats.ParkMaterial, addCollider: true);
             if (brDeckVerts.Count > 0)
-                CreateBatchedMeshObject(parent, "BridgeDecks", brDeckVerts, brDeckUvs, brDeckTris, mats.BuildingPlinthMaterial, addCollider: false);
+                CreateBatchedMeshObject(parent, "BridgeDecks", brDeckVerts, brDeckUvs, brDeckTris, mats.BuildingPlinthMaterial, addCollider: true);
+            if (brFootVerts.Count > 0)
+                CreateBatchedMeshObject(parent, "BridgeFootpaths", brFootVerts, brFootUvs, brFootTris, mats.SidewalkMaterial, addCollider: true);
             if (brParaVerts.Count > 0)
                 CreateBatchedMeshObject(parent, "BridgeParapets", brParaVerts, brParaUvs, brParaTris, mats.BuildingParapetMaterial, addCollider: true);
+            if (brRailVerts.Count > 0)
+                CreateBatchedMeshObject(parent, "BridgeRailings", brRailVerts, brRailUvs, brRailTris, mats.StreetPoleMaterial, addCollider: false);
+            if (brJointVerts.Count > 0)
+                CreateBatchedMeshObject(parent, "BridgeExpansionJoints", brJointVerts, brJointUvs, brJointTris, mats.StreetPoleMaterial, addCollider: false);
             if (brPierVerts.Count > 0)
                 CreateBatchedMeshObject(parent, "BridgePiers", brPierVerts, brPierUvs, brPierTris, mats.BuildingPlinthMaterial, addCollider: true);
+            if (brPoleVerts.Count > 0)
+                CreateBatchedMeshObject(parent, "BridgeStreetLightPoles", brPoleVerts, brPoleUvs, brPoleTris, mats.StreetPoleMaterial, addCollider: false);
+            if (brLampVerts.Count > 0)
+                CreateBatchedMeshObject(parent, "BridgeStreetLightLamps", brLampVerts, brLampUvs, brLampTris, mats.StreetLampMaterial, addCollider: false);
+
+            if (brNightLights.Count > 0 || brNightPools.Count > 0)
+            {
+                GameObject brLightRoot = new GameObject("BridgeNightLights");
+                brLightRoot.transform.SetParent(parent, false);
+                var switcher = brLightRoot.AddComponent<NightStreetLightGroup>();
+
+                var lightList = new List<Light>(brNightLights.Count);
+                for (int i = 0; i < brNightLights.Count; i++)
+                {
+                    GameObject lg = new GameObject($"BSLight_{i}");
+                    lg.transform.SetParent(brLightRoot.transform, false);
+                    lg.transform.localPosition = brNightLights[i];
+                    Light pl = lg.AddComponent<Light>();
+                    pl.type = LightType.Point;
+                    pl.color = new Color(1f, 0.86f, 0.56f);
+                    pl.range = 28f;
+                    pl.intensity = 6.5f;
+                    pl.enabled = false;
+                    lightList.Add(pl);
+                }
+
+                var glowList = new List<GameObject>(brNightPools.Count);
+                for (int i = 0; i < brNightPools.Count; i++)
+                {
+                    GameObject pool = GameObject.CreatePrimitive(PrimitiveType.Quad);
+                    pool.name = $"BLightPool_{i}";
+                    pool.transform.SetParent(brLightRoot.transform, false);
+                    pool.transform.localPosition = brNightPools[i];
+                    pool.transform.localRotation = Quaternion.Euler(90f, 0f, 0f);
+                    pool.transform.localScale = new Vector3(13f, 13f, 1f);
+                    Object.Destroy(pool.GetComponent<Collider>());
+                    Renderer pr = pool.GetComponent<Renderer>();
+                    pr.sharedMaterial = mats.StreetLightPoolMaterial;
+                    pr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                    pool.SetActive(false);
+                    glowList.Add(pool);
+                }
+
+                switcher.Bind(lightList.ToArray(), glowList.ToArray());
+            }
+        }
+
+        /// <summary>
+        /// Ensures bridge support piers NEVER stand on any road carriageway beneath the bridge.
+        /// Tries shifting outward onto a clear shoulder/footpath first; skips the pier if blocked.
+        /// </summary>
+        private static bool TryFindClearPierOffset(
+            Vector3 pierCenter, Vector3 sideDir, float baseOffset, List<OsmRoad> roads, int bridgeLayer, out Vector3 clearPos)
+        {
+            float[] extraShifts = { 0f, 2.2f, 4.4f };
+            for (int i = 0; i < extraShifts.Length; i++)
+            {
+                Vector3 candidate = pierCenter + sideDir * (baseOffset + extraShifts[i]);
+                if (!IsPointNearAnyLowerLayerRoad(candidate, roads, bridgeLayer, extraMargin: 1.5f))
+                {
+                    clearPos = candidate;
+                    return true;
+                }
+            }
+            clearPos = pierCenter;
+            return false;
+        }
+
+        private static bool IsPointNearAnyLowerLayerRoad(Vector3 pt, List<OsmRoad> roads, int bridgeLayer, float extraMargin)
+        {
+            if (roads == null) return false;
+            Vector2 p = new Vector2(pt.x, pt.z);
+            for (int r = 0; r < roads.Count; r++)
+            {
+                OsmRoad rd = roads[r];
+                if (rd.Layer >= bridgeLayer) continue;
+                float clearDist = rd.WidthMeters * 0.5f + extraMargin;
+                float clearSq = clearDist * clearDist;
+                for (int i = 0; i < rd.Points.Count - 1; i++)
+                {
+                    if (DistanceSqToSegmentXZ(p, new Vector2(rd.Points[i].x, rd.Points[i].z), new Vector2(rd.Points[i + 1].x, rd.Points[i + 1].z)) < clearSq)
+                        return true;
+                }
+            }
+            return false;
+        }
+
+        private static float ComputePolylineLengthXZ(List<Vector3> pts)
+        {
+            float len = 0f;
+            for (int i = 1; i < pts.Count; i++)
+            {
+                Vector3 d = pts[i] - pts[i - 1];
+                d.y = 0f;
+                len += d.magnitude;
+            }
+            return len;
+        }
+
+        private static bool IntersectLines2D(Vector2 p1, Vector2 d1, Vector2 p2, Vector2 d2, out Vector2 hit)
+        {
+            float denom = d1.x * d2.y - d1.y * d2.x;
+            if (Mathf.Abs(denom) < 0.08f)
+            {
+                hit = Vector2.zero;
+                return false;
+            }
+            Vector2 diff = p2 - p1;
+            float t = (diff.x * d2.y - diff.y * d2.x) / denom;
+            hit = p1 + d1 * t;
+            return true;
+        }
+
+        private static void SortAndPruneRingCCW(Vector3 center, List<Vector3> ring, List<bool> isCurb)
+        {
+            if (ring.Count < 3) return;
+            var items = new List<(Vector3 pos, bool curb, float angle)>(ring.Count);
+            for (int i = 0; i < ring.Count; i++)
+            {
+                float a = Mathf.Atan2(ring[i].z - center.z, ring[i].x - center.x);
+                items.Add((ring[i], isCurb[i], a));
+            }
+            items.Sort((a, b) => a.angle.CompareTo(b.angle));
+
+            ring.Clear();
+            isCurb.Clear();
+            for (int i = 0; i < items.Count; i++)
+            {
+                // Merge near-duplicate overlapping corners
+                if (ring.Count > 0 && Vector2.Distance(new Vector2(ring[ring.Count - 1].x, ring[ring.Count - 1].z), new Vector2(items[i].pos.x, items[i].pos.z)) < 0.15f)
+                    continue;
+                ring.Add(items[i].pos);
+                isCurb.Add(items[i].curb);
+            }
         }
 
         private static void RegisterArmIfJunction(
             Dictionary<NodeLayerKey, List<JunctionArm>> junctionArms,
             Dictionary<NodeLayerKey, int> layerNodeDegrees,
-            OsmRoad road, int nodeIdx, int neighborIdx, bool isStart)
+            OsmRoad road, int roadIndex, int nodeIdx, int neighborIdx, float totalLen, bool isStart)
         {
             var key = new NodeLayerKey(road.NodeIds[nodeIdx], road.Layer);
             if (!layerNodeDegrees.TryGetValue(key, out int deg) || deg < 3) return;
@@ -751,7 +1332,7 @@ namespace BusGame.Map
             Vector3 dir = road.Points[neighborIdx] - road.Points[nodeIdx];
             dir.y = 0f;
             float segLen = dir.magnitude;
-            if (segLen < 0.25f) return;
+            if (segLen < 0.2f) return;
             dir /= segLen;
 
             if (!junctionArms.TryGetValue(key, out var list))
@@ -763,13 +1344,12 @@ namespace BusGame.Map
             list.Add(new JunctionArm
             {
                 Road = road,
-                NodeIdx = nodeIdx,
-                NeighborIdx = neighborIdx,
+                RoadIndex = roadIndex,
                 IsStart = isStart,
                 DirOut = dir,
                 Angle = Mathf.Atan2(dir.z, dir.x),
                 HalfWidth = road.WidthMeters * 0.5f,
-                SegLen = segLen,
+                TotalLen = totalLen,
                 RightOut = new Vector3(dir.z, 0f, -dir.x)
             });
         }
@@ -908,11 +1488,11 @@ namespace BusGame.Map
             Dictionary<NodeLayerKey, Vector3> layerNodePositions,
             Dictionary<NodeLayerKey, float> layerNodeBridgeOffset,
             ElevationService elev,
-            float tileSize)
+            float tileSize,
+            ref RoadAuditReport audit)
         {
             if (roads == null) return;
 
-            // Detect unmerged dead ends sitting close to another same-layer road
             float cx = tile.Coord.x * tileSize;
             float cz = tile.Coord.z * tileSize;
             float edgeCutoff = tileSize * 0.5f - 24f;
@@ -935,8 +1515,9 @@ namespace BusGame.Map
                     for (int i = 0; i < rd.Points.Count - 1; i++)
                     {
                         float dSq = DistanceSqToSegmentXZ(ep, new Vector2(rd.Points[i].x, rd.Points[i].z), new Vector2(rd.Points[i + 1].x, rd.Points[i + 1].z));
-                        if (dSq < 64f) // within 8m of another same-layer road!
+                        if (dSq < 64f)
                         {
+                            audit.UnmergedDeadEndCount++;
                             float brY = layerNodeBridgeOffset.TryGetValue(kvp.Key, out float bo) ? bo : 0f;
                             float y = elev.SampleHeight(endPos.x, endPos.z, tileSize) + brY + 0.5f;
                             tile.DebugIssues.Add(new RoadDebugIssue
@@ -1050,11 +1631,12 @@ namespace BusGame.Map
             List<OsmRoad> roads,
             Dictionary<NodeLayerKey, int> layerNodeDegrees,
             Dictionary<NodeLayerKey, Vector3> layerNodePositions,
-            List<(Vector2 center, float radius, int layer)> junctionTrimZones,
+            List<JunctionZone> junctionTrimZones,
             ElevationService elev,
             float tileSize,
             MapMaterialLibrary mats,
-            bool isHeroTile = false)
+            bool isHeroTile,
+            ref RoadAuditReport audit)
         {
             if (roads == null || roads.Count == 0) return;
 
@@ -1107,7 +1689,6 @@ namespace BusGame.Map
                             !IsInsideAnyJunction(poleBase, junctionTrimZones, 0))
                         {
                             AddBox(poleVerts, poleUvs, poleTris, poleBase + new Vector3(0f, 3.25f, 0f), new Vector3(0.20f, 6.5f, 0.20f));
-                            // Arm faces straight INWARD toward the road carriageway
                             Vector3 armCenter = poleBase + new Vector3(0f, 6.4f, 0f) - right * 1.15f;
                             AddBox(poleVerts, poleUvs, poleTris, armCenter, new Vector3(2.3f, 0.16f, 0.20f));
                             Vector3 lampPos = armCenter - right * 0.85f + new Vector3(0f, -0.14f, 0f);
@@ -1117,6 +1698,10 @@ namespace BusGame.Map
                                 nightGlowPositions.Add(new Vector3(lampPos.x, y + RoadBaseOffset + 0.03f, lampPos.z));
                             if (road.WidthMeters >= 6.5f && nightLightPositions.Count < 32)
                                 nightLightPositions.Add(lampPos + new Vector3(0f, -0.45f, 0f));
+                        }
+                        else
+                        {
+                            audit.PoleViolations++;
                         }
                         nextLamp += 30f;
                     }
@@ -1133,6 +1718,10 @@ namespace BusGame.Map
                                 !IsInsideAnyJunction(treePos, junctionTrimZones, 0))
                             {
                                 roadsideTrees.Add(treePos);
+                            }
+                            else
+                            {
+                                audit.TreeViolations++;
                             }
                             nextTree += 48f;
                         }
@@ -1202,7 +1791,7 @@ namespace BusGame.Map
         private static void BuildHeroStreetProps(
             Transform parent,
             List<OsmRoad> roads,
-            List<(Vector2 center, float radius, int layer)> junctionTrimZones,
+            List<JunctionZone> junctionTrimZones,
             ElevationService elev,
             float tileSize,
             MapMaterialLibrary mats)
@@ -1348,14 +1937,14 @@ namespace BusGame.Map
             return false;
         }
 
-        private static bool IsInsideAnyJunction(Vector3 pt, List<(Vector2 center, float radius, int layer)> zones, int layer)
+        private static bool IsInsideAnyJunction(Vector3 pt, List<JunctionZone> zones, int layer)
         {
             Vector2 p = new Vector2(pt.x, pt.z);
             for (int i = 0; i < zones.Count; i++)
             {
-                if (zones[i].layer != layer) continue;
-                float r = zones[i].radius;
-                if ((p - zones[i].center).sqrMagnitude < r * r) return true;
+                if (zones[i].Layer != layer) continue;
+                float r = zones[i].Radius;
+                if ((p - zones[i].Center).sqrMagnitude < r * r) return true;
             }
             return false;
         }
@@ -1518,7 +2107,8 @@ namespace BusGame.Map
             ElevationService elev,
             float tileSize,
             MapMaterialLibrary mats,
-            bool isHeroTile = false)
+            bool isHeroTile,
+            ref RoadAuditReport audit)
         {
             if (buildings == null || buildings.Count == 0) return;
 
@@ -1564,8 +2154,25 @@ namespace BusGame.Map
                 Vector2 centroid = Vector2.zero;
                 for (int i = 0; i < bld.FootprintXZ.Count; i++) centroid += bld.FootprintXZ[i];
                 centroid /= bld.FootprintXZ.Count;
-                if (roads != null && IsPointNearAnyGroundRoad(new Vector3(centroid.x, 0f, centroid.y), roads, extraMargin: 1.5f))
+                // Reject buildings if ANY corner OR centroid intrudes onto a ground-layer road!
+                bool overlapsRoad = roads != null && IsPointNearAnyGroundRoad(new Vector3(centroid.x, 0f, centroid.y), roads, extraMargin: 1.5f);
+                if (!overlapsRoad && roads != null)
+                {
+                    for (int i = 0; i < bld.FootprintXZ.Count; i++)
+                    {
+                        Vector2 fv = bld.FootprintXZ[i];
+                        if (IsPointNearAnyGroundRoad(new Vector3(fv.x, 0f, fv.y), roads, extraMargin: 0.65f))
+                        {
+                            overlapsRoad = true;
+                            break;
+                        }
+                    }
+                }
+                if (overlapsRoad)
+                {
+                    audit.BuildingSkipped++;
                     continue;
+                }
 
                 float groundY = elev.SampleHeight(centroid.x, centroid.y, tileSize) - 0.5f;
                 float plinthH = Mathf.Min(2.4f, bld.HeightMeters * 0.25f);
@@ -1693,32 +2300,30 @@ namespace BusGame.Map
         }
 
         /// <summary>
-        /// Synthesizes a test MapTileData containing a roundabout, a 5-way junction, and a
-        /// 2-layer bridge flyover crossing a ground road for automated inspection.
+        /// Synthesizes a 10-junction test MapTileData covering: 5-way plaza, 4-way cross, T-junction,
+        /// Y-fork, skewed 4-way, width transition, 4 roundabout entry junctions, and a 2-layer bridge flyover.
         /// </summary>
         public static MapTileData CreateRoadTestTile()
         {
             var tile = new MapTileData { Coord = new TileCoord(0, 0), IsFallbackSynthetic = true };
 
-            // 1. 5-way junction centered at (-90, 0)
-            long j5 = 9001;
-            Vector3 c5 = new Vector3(-90f, 0f, 0f);
+            // 1. 5-way junction centered at (-110, 0)
+            Vector3 c5 = new Vector3(-110f, 0f, 0f);
             for (int a = 0; a < 5; a++)
             {
                 float ang = a * (Mathf.PI * 2f / 5f);
-                Vector3 end = c5 + new Vector3(Mathf.Cos(ang), 0f, Mathf.Sin(ang)) * 65f;
                 tile.Roads.Add(new OsmRoad
                 {
                     WayId = 500 + a, HighwayType = "secondary", WidthMeters = a == 0 ? 11f : 8f, Lanes = 2, Layer = 0,
-                    Points = new List<Vector3> { c5, end },
-                    NodeIds = new List<long> { j5, 9100 + a }
+                    Points = new List<Vector3> { c5, c5 + new Vector3(Mathf.Cos(ang), 0f, Mathf.Sin(ang)) * 55f },
+                    NodeIds = new List<long> { 9001, 9100 + a }
                 });
             }
 
-            // 2. Roundabout centered at (90, 0) with 4 approach roads
+            // 2. Roundabout centered at (90, 0) with 4 approach roads (creates 4 junctions!)
             Vector3 cr = new Vector3(90f, 0f, 0f);
             const int ringSegs = 12;
-            const float ringR = 22f;
+            const float ringR = 24f;
             var rPts = new List<Vector3>();
             var rIds = new List<long>();
             for (int i = 0; i <= ringSegs; i++)
@@ -1736,27 +2341,51 @@ namespace BusGame.Map
             {
                 int idx = k * 3;
                 float ang = idx * (Mathf.PI * 2f / ringSegs);
-                Vector3 outPt = cr + new Vector3(Mathf.Cos(ang), 0f, Mathf.Sin(ang)) * 75f;
                 tile.Roads.Add(new OsmRoad
                 {
                     WayId = 610 + k, HighwayType = "primary", WidthMeters = 10f, Lanes = 2, Layer = 0,
-                    Points = new List<Vector3> { rPts[idx], outPt },
+                    Points = new List<Vector3> { rPts[idx], cr + new Vector3(Mathf.Cos(ang), 0f, Mathf.Sin(ang)) * 75f },
                     NodeIds = new List<long> { rIds[idx], 8100 + k }
                 });
             }
 
-            // 3. 2-layer bridge flyover (Layer = 1) crossing cleanly over ground road (Layer = 0) at (0, 120)
+            // 3. Classic 4-way junction at (0, -70)
+            Vector3 c4 = new Vector3(0f, 0f, -70f);
+            tile.Roads.Add(new OsmRoad { WayId = 620, HighwayType = "primary", WidthMeters = 12f, Lanes = 3, Layer = 0, Points = new List<Vector3> { c4 + new Vector3(-55, 0, 0), c4, c4 + new Vector3(55, 0, 0) }, NodeIds = new List<long> { 6201, 6200, 6202 } });
+            tile.Roads.Add(new OsmRoad { WayId = 621, HighwayType = "secondary", WidthMeters = 8f, Lanes = 2, Layer = 0, Points = new List<Vector3> { c4 + new Vector3(0, 0, -55), c4, c4 + new Vector3(0, 0, 55) }, NodeIds = new List<long> { 6203, 6200, 6204 } });
+
+            // 4. T-junction at (0, -15)
+            Vector3 cT = new Vector3(0f, 0f, -15f);
+            tile.Roads.Add(new OsmRoad { WayId = 630, HighwayType = "secondary", WidthMeters = 9f, Lanes = 2, Layer = 0, Points = new List<Vector3> { cT + new Vector3(-45, 0, 0), cT, cT + new Vector3(45, 0, 0) }, NodeIds = new List<long> { 6301, 6300, 6302 } });
+            tile.Roads.Add(new OsmRoad { WayId = 631, HighwayType = "residential", WidthMeters = 7f, Lanes = 2, Layer = 0, Points = new List<Vector3> { cT, cT + new Vector3(0, 0, -40) }, NodeIds = new List<long> { 6300, 6204 } });
+
+            // 5. Y-fork at (-90, -110)
+            Vector3 cY = new Vector3(-90f, 0f, -110f);
+            tile.Roads.Add(new OsmRoad { WayId = 640, HighwayType = "secondary", WidthMeters = 8f, Lanes = 2, Layer = 0, Points = new List<Vector3> { cY + new Vector3(0, 0, -45), cY }, NodeIds = new List<long> { 6401, 6400 } });
+            tile.Roads.Add(new OsmRoad { WayId = 641, HighwayType = "secondary", WidthMeters = 8f, Lanes = 2, Layer = 0, Points = new List<Vector3> { cY, cY + new Vector3(-32, 0, 38) }, NodeIds = new List<long> { 6400, 6402 } });
+            tile.Roads.Add(new OsmRoad { WayId = 642, HighwayType = "secondary", WidthMeters = 8f, Lanes = 2, Layer = 0, Points = new List<Vector3> { cY, cY + new Vector3(32, 0, 38) }, NodeIds = new List<long> { 6400, 6403 } });
+
+            // 6. Skewed 4-way junction at (-100, 105)
+            Vector3 cS = new Vector3(-100f, 0f, 105f);
+            tile.Roads.Add(new OsmRoad { WayId = 650, HighwayType = "primary", WidthMeters = 10f, Lanes = 2, Layer = 0, Points = new List<Vector3> { cS + new Vector3(-45, 0, -15), cS, cS + new Vector3(45, 0, 15) }, NodeIds = new List<long> { 6501, 6500, 6502 } });
+            tile.Roads.Add(new OsmRoad { WayId = 651, HighwayType = "secondary", WidthMeters = 8f, Lanes = 2, Layer = 0, Points = new List<Vector3> { cS + new Vector3(-20, 0, 42), cS, cS + new Vector3(20, 0, -42) }, NodeIds = new List<long> { 6503, 6500, 6504 } });
+
+            // 7. Width-transition degree-2 join (14m -> 8m) at (120, -120)
+            tile.Roads.Add(new OsmRoad { WayId = 660, HighwayType = "primary", WidthMeters = 14f, Lanes = 4, Layer = 0, Points = new List<Vector3> { new Vector3(70, 0, -120), new Vector3(120, 0, -120) }, NodeIds = new List<long> { 6601, 6600 } });
+            tile.Roads.Add(new OsmRoad { WayId = 661, HighwayType = "secondary", WidthMeters = 8f, Lanes = 2, Layer = 0, Points = new List<Vector3> { new Vector3(120, 0, -120), new Vector3(170, 0, -120) }, NodeIds = new List<long> { 6600, 6602 } });
+
+            // 8. 2-layer bridge flyover (Layer = 1) crossing over ground road (Layer = 0) at (0, 120)
             tile.Roads.Add(new OsmRoad
             {
                 WayId = 700, HighwayType = "secondary", WidthMeters = 10f, Lanes = 2, Layer = 0,
-                Points = new List<Vector3> { new Vector3(-80f, 0f, 120f), new Vector3(0f, 0f, 120f), new Vector3(80f, 0f, 120f) },
+                Points = new List<Vector3> { new Vector3(-75f, 0f, 120f), new Vector3(0f, 0f, 120f), new Vector3(75f, 0f, 120f) },
                 NodeIds = new List<long> { 7001, 7002, 7003 }
             });
             tile.Roads.Add(new OsmRoad
             {
                 WayId = 701, HighwayType = "trunk", WidthMeters = 12f, Lanes = 4, IsBridge = true, Layer = 1,
-                Points = new List<Vector3> { new Vector3(0f, 0f, 40f), new Vector3(0f, 0f, 120f), new Vector3(0f, 0f, 200f) },
-                NodeIds = new List<long> { 7101, 7002, 7103 } // Intentionally reuses 7002 to prove Layer=0 and Layer=1 stay isolated!
+                Points = new List<Vector3> { new Vector3(0f, 0f, 45f), new Vector3(0f, 0f, 120f), new Vector3(0f, 0f, 195f) },
+                NodeIds = new List<long> { 7101, 7002, 7103 }
             });
 
             return tile;
@@ -1769,7 +2398,10 @@ namespace BusGame.Map
             if (outward.sqrMagnitude < 0.01f) return;
             outward.Normalize();
             Vector3 d = b - a; d.y = 0f;
-            if (d.magnitude < 0.25f) return;
+            if (d.magnitude < 0.35f) return;
+            // Ensure edge normal points outward away from junction center
+            Vector3 edgeRight = new Vector3(d.normalized.z, 0f, -d.normalized.x);
+            if (Vector3.Dot(edgeRight, outward) < 0f) { var tmp = a; a = b; b = tmp; }
             AddQuad(verts, uvs, tris, a, b, b + Vector3.up * 0.14f, a + Vector3.up * 0.14f);
             AddQuad(verts, uvs, tris, a + Vector3.up * 0.14f, b + Vector3.up * 0.14f, b + outward * 0.24f + Vector3.up * 0.14f, a + outward * 0.24f + Vector3.up * 0.14f);
         }

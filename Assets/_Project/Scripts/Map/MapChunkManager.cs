@@ -34,6 +34,7 @@ namespace BusGame.Map
         private readonly Dictionary<TileCoord, LoadedMapTile> _loadedTiles = new Dictionary<TileCoord, LoadedMapTile>();
         private readonly HashSet<TileCoord> _loadingTiles = new HashSet<TileCoord>();
         private TileCoord _lastCenterTile = new TileCoord(int.MaxValue, int.MaxValue);
+        private int _loadSessionId;
 
         public double OriginLat { get; private set; }
         public double OriginLon { get; private set; }
@@ -45,6 +46,7 @@ namespace BusGame.Map
 
         public event Action<LoadedMapTile> OnTileLoaded;
         public event Action<TileCoord> OnTileUnloaded;
+        public event Action OnTilesCleared;
 
         private void Awake()
         {
@@ -134,6 +136,7 @@ namespace BusGame.Map
 
         private async Task LoadTileAsync(TileCoord coord)
         {
+            int session = _loadSessionId;
             _loadingTiles.Add(coord);
             try
             {
@@ -142,7 +145,7 @@ namespace BusGame.Map
 
                 await Task.WhenAll(elevTask, osmTask);
 
-                if (this == null || gameObject == null) return;
+                if (this == null || gameObject == null || session != _loadSessionId) return;
 
                 ElevationGridData elevGrid = elevTask.Result;
                 MapTileData osmData = osmTask.Result;
@@ -150,7 +153,6 @@ namespace BusGame.Map
                 GameObject tileGo = TileMeshBuilder.BuildTileObject(osmData, elevGrid, _elevation, tileSizeMeters, _materials);
                 tileGo.transform.SetParent(transform, false);
 
-                // Compensate for any floating-origin shifts that occurred while downloading
                 if (_originShifter != null)
                 {
                     tileGo.transform.position -= _originShifter.AccumulatedOffset;
@@ -173,7 +175,7 @@ namespace BusGame.Map
             }
             finally
             {
-                _loadingTiles.Remove(coord);
+                if (session == _loadSessionId) _loadingTiles.Remove(coord);
             }
         }
 
@@ -193,6 +195,7 @@ namespace BusGame.Map
 
         public void ClearAllTiles()
         {
+            _loadSessionId++;
             foreach (var kvp in _loadedTiles)
             {
                 if (kvp.Value.RootObject != null)
@@ -203,42 +206,56 @@ namespace BusGame.Map
             }
             _loadedTiles.Clear();
             _loadingTiles.Clear();
+            _lastCenterTile = new TileCoord(int.MaxValue, int.MaxValue);
+            OnTilesCleared?.Invoke();
         }
 
         /// <summary>
-        /// Finds the nearest road point & heading near (worldX, worldZ) so the bus spawns cleanly on a road.
+        /// Finds the closest ground-layer road segment point &amp; heading near (worldX, worldZ)
+        /// and places the bus cleanly in the active traffic lane (LEFT in India) facing along the road.
         /// </summary>
         public bool TryGetNearestRoadSpawn(Vector3 nearWorldPos, out Vector3 spawnPos, out Quaternion spawnRotation)
         {
             float bestDistSq = float.MaxValue;
             spawnPos = nearWorldPos + Vector3.up * 0.6f;
             spawnRotation = Quaternion.identity;
+            float sideSign = BusGame.Core.GameSettings.Current.rightHandTraffic ? 1f : -1f;
 
-            foreach (var kvp in _loadedTiles)
+            // Pass 1: ground-layer non-bridge roads; Pass 2: any road fallback
+            for (int pass = 0; pass < 2 && bestDistSq == float.MaxValue; pass++)
             {
-                var roads = kvp.Value.Data.Roads;
-                for (int r = 0; r < roads.Count; r++)
+                foreach (var kvp in _loadedTiles)
                 {
-                    var pts = roads[r].Points;
-                    for (int i = 0; i < pts.Count - 1; i++)
+                    var roads = kvp.Value.Data.Roads;
+                    for (int r = 0; r < roads.Count; r++)
                     {
-                        Vector3 a = pts[i];
-                        Vector3 b = pts[i + 1];
-                        Vector3 mid = (a + b) * 0.5f;
-                        float dSq = (mid.x - nearWorldPos.x) * (mid.x - nearWorldPos.x) +
-                                    (mid.z - nearWorldPos.z) * (mid.z - nearWorldPos.z);
-                        if (dSq < bestDistSq)
+                        var road = roads[r];
+                        if (pass == 0 && (road.IsBridge || road.Layer != 0)) continue;
+
+                        var pts = road.Points;
+                        for (int i = 0; i < pts.Count - 1; i++)
                         {
-                            bestDistSq = dSq;
-                            float y = _elevation.SampleHeight(mid.x, mid.z, tileSizeMeters);
-                            Vector3 dir = b - a;
-                            dir.y = 0f;
-                            if (dir.sqrMagnitude > 0.01f)
+                            Vector3 a = pts[i];
+                            Vector3 b = pts[i + 1];
+                            Vector3 ab = b - a; ab.y = 0f;
+                            float lenSq = ab.sqrMagnitude;
+                            if (lenSq < 1f) continue;
+
+                            float t = Mathf.Clamp01(((nearWorldPos.x - a.x) * ab.x + (nearWorldPos.z - a.z) * ab.z) / lenSq);
+                            Vector3 closest = a + ab * t;
+                            float dx = closest.x - nearWorldPos.x;
+                            float dz = closest.z - nearWorldPos.z;
+                            float dSq = dx * dx + dz * dz;
+                            if (dSq < bestDistSq)
                             {
-                                spawnRotation = Quaternion.LookRotation(dir.normalized, Vector3.up);
+                                bestDistSq = dSq;
+                                float y = _elevation.SampleHeight(closest.x, closest.z, tileSizeMeters);
+                                Vector3 fwd = ab / Mathf.Sqrt(lenSq);
+                                spawnRotation = Quaternion.LookRotation(fwd, Vector3.up);
+                                Vector3 right = Vector3.Cross(Vector3.up, fwd);
+                                float laneOff = Mathf.Min(1.9f, road.WidthMeters * 0.22f) * sideSign;
+                                spawnPos = new Vector3(closest.x, y + 0.55f, closest.z) + right * laneOff;
                             }
-                            Vector3 right = Vector3.Cross(Vector3.up, spawnRotation * Vector3.forward);
-                            spawnPos = new Vector3(mid.x, y + 0.55f, mid.z) + right * 1.6f;
                         }
                     }
                 }

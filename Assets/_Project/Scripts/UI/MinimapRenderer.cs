@@ -33,6 +33,12 @@ namespace BusGame.UI
 
         public void Initialize(RawImage targetImage, MapChunkManager mapManager, Transform bus, WorldOriginShifter shifter)
         {
+            if (_mapManager != null)
+            {
+                _mapManager.OnTilesCleared -= ClearAndRefresh;
+                _mapManager.OnTileLoaded -= HandleTileLoaded;
+            }
+
             _targetImage = targetImage;
             _mapManager = mapManager;
             _busTransform = bus;
@@ -50,6 +56,40 @@ namespace BusGame.UI
             for (int i = 0; i < total; i++) _clearBuffer[i] = BgColor;
 
             if (_targetImage != null) _targetImage.texture = _tex;
+
+            if (_mapManager != null)
+            {
+                _mapManager.OnTilesCleared += ClearAndRefresh;
+                _mapManager.OnTileLoaded += HandleTileLoaded;
+            }
+            ClearAndRefresh();
+        }
+
+        private void OnDestroy()
+        {
+            if (_mapManager != null)
+            {
+                _mapManager.OnTilesCleared -= ClearAndRefresh;
+                _mapManager.OnTileLoaded -= HandleTileLoaded;
+            }
+        }
+
+        private void HandleTileLoaded(LoadedMapTile _) => ForceRefresh();
+
+        public void ClearAndRefresh()
+        {
+            if (_tex == null || _clearBuffer == null) return;
+            System.Array.Copy(_clearBuffer, _pixels, _pixels.Length);
+            _tex.SetPixels32(_pixels);
+            _tex.Apply(false);
+            _timer = 0f;
+        }
+
+        public void ForceRefresh()
+        {
+            if (_tex == null || _mapManager == null || _busTransform == null) return;
+            RenderMap();
+            _timer = 0f;
         }
 
         private void Update()
